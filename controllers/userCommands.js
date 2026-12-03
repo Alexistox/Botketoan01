@@ -1107,16 +1107,39 @@ const handleInlineButtonCallback = async (bot, callbackQuery) => {
     const chatId = callbackQuery.message.chat.id;
     const userId = callbackQuery.from.id;
     const command = callbackQuery.data;
-    
-    // Acknowledge the callback query to remove the loading indicator
-    await bot.answerCallbackQuery(callbackQuery.id);
-    
+    const {
+      parseRefreshCallback,
+      handleP2pPriceRefreshCallback
+    } = require('./p2pPriceCommands');
+    const isP2pRefresh = !!parseRefreshCallback(command);
+
+    // Nút refresh tự answerCallbackQuery bên trong; các nút khác answer sớm
+    if (!isP2pRefresh) {
+      await bot.answerCallbackQuery(callbackQuery.id);
+    }
+
     // Kiểm tra quyền người dùng
     if (!(await isUserOperator(userId, chatId))) {
-      bot.sendMessage(chatId, "⛔ 您无权使用此功能！需要操作员权限。");
+      if (isP2pRefresh) {
+        try {
+          await bot.answerCallbackQuery(callbackQuery.id, {
+            text: '⛔ Cần quyền operator',
+            show_alert: true
+          });
+        } catch (_e) {
+          /* ignore */
+        }
+      } else {
+        bot.sendMessage(chatId, "⛔ 您无权使用此功能！需要操作员权限。");
+      }
       return;
     }
-    
+
+    if (isP2pRefresh) {
+      await handleP2pPriceRefreshCallback(bot, callbackQuery);
+      return;
+    }
+
     // Tạo một tin nhắn mới với nội dung của nút
     const msg = {
       chat: { id: chatId },
