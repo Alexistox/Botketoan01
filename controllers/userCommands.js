@@ -1123,7 +1123,7 @@ const handleInlineButtonCallback = async (bot, callbackQuery) => {
       if (isP2pRefresh) {
         try {
           await bot.answerCallbackQuery(callbackQuery.id, {
-            text: '⛔ Cần quyền operator',
+            text: '⛔ 需要操作员权限',
             show_alert: true
           });
         } catch (_e) {

@@ -4,27 +4,30 @@ const {
 } = require('../services/p2pPriceService');
 
 const REFRESH_CALLBACK_PREFIX = 'p2p_refresh:';
-const REFRESH_BUTTON_TEXT = 'Cập nhật lại';
+const REFRESH_BUTTON_TEXT = '重新获取';
 
 function formatPrice(price) {
   return Math.round(Number(price)).toLocaleString('en-US');
 }
 
 function formatAmountLabel(amount) {
-  if (amount >= 1_000_000) {
-    return `${amount / 1_000_000}tr VND`;
+  if (amount >= 100_000_000) {
+    return `${amount / 100_000_000}亿越南盾`;
   }
-  return `${amount.toLocaleString('en-US')} VND`;
+  if (amount >= 10_000) {
+    return `${amount / 10_000}万越南盾`;
+  }
+  return `${amount.toLocaleString('en-US')} 越南盾`;
 }
 
 function buildPriceMessage(exchangeLabel, items) {
   const header =
-    `📊 ${exchangeLabel} P2P USDT/VND — Mua (${formatAmountLabel(AMOUNT_VND)})\n` +
-    `Bỏ qua thương nhân đầu · 10 giá trị\n` +
+    `📊 ${exchangeLabel} P2P USDT/VND — 买入（${formatAmountLabel(AMOUNT_VND)}）\n` +
+    `跳过首位商家 · 10个报价\n` +
     `────────────────`;
 
   if (!items || items.length === 0) {
-    return `${header}\nKhông có dữ liệu phù hợp.`;
+    return `${header}\n暂无合适数据。`;
   }
 
   const lines = items.map((item, index) => {
@@ -71,7 +74,7 @@ async function renderPriceToMessage(bot, chatId, messageId, exchangeKey) {
       reply_markup
     });
   } catch (editError) {
-    // Telegram trả "message is not modified" khi giá không đổi — vẫn coi là OK
+    // Telegram 在价格未变化时返回 "message is not modified" — 仍视为成功
     const desc = String(editError?.response?.body?.description || editError.message || '');
     if (/message is not modified/i.test(desc)) {
       return text;
@@ -82,21 +85,21 @@ async function renderPriceToMessage(bot, chatId, messageId, exchangeKey) {
 }
 
 /**
- * Xử lý /z0 /z1 /z2 — giá P2P mua USDT/VND mức 100tr, bỏ qua thương nhân đầu.
+ * 处理 /z0 /z1 /z2 — P2P 买入 USDT/VND（1亿越南盾），跳过首位商家。
  */
 const handleP2pPriceCommand = async (bot, msg, exchangeKey) => {
   const chatId = msg.chat.id;
   const exchange = EXCHANGES[exchangeKey];
 
   if (!exchange) {
-    await bot.sendMessage(chatId, 'Sàn không hợp lệ.');
+    await bot.sendMessage(chatId, '无效的交易所。');
     return;
   }
 
   try {
     const waiting = await bot.sendMessage(
       chatId,
-      `⏳ Đang lấy giá ${exchange.label} P2P...`
+      `⏳ 正在获取 ${exchange.label} P2P 价格...`
     );
 
     await renderPriceToMessage(bot, chatId, waiting.message_id, exchangeKey);
@@ -104,14 +107,14 @@ const handleP2pPriceCommand = async (bot, msg, exchangeKey) => {
     console.error(`Error in handleP2pPriceCommand (${exchangeKey}):`, error.message || error);
     await bot.sendMessage(
       chatId,
-      `❌ Không lấy được giá ${exchange.label} P2P. Vui lòng thử lại sau.`
+      `❌ 无法获取 ${exchange.label} P2P 价格，请稍后再试。`
     );
   }
 };
 
 /**
- * Callback nút «Cập nhật lại» dưới tin giá P2P.
- * @returns {Promise<boolean>} true nếu đã xử lý callback này
+ * 「重新获取」按钮回调。
+ * @returns {Promise<boolean>} true 表示已处理该 callback
  */
 const handleP2pPriceRefreshCallback = async (bot, callbackQuery) => {
   const exchangeKey = parseRefreshCallback(callbackQuery?.data);
@@ -123,7 +126,7 @@ const handleP2pPriceRefreshCallback = async (bot, callbackQuery) => {
 
   try {
     await bot.answerCallbackQuery(callbackQuery.id, {
-      text: `Đang cập nhật ${exchange.label}...`
+      text: `正在更新 ${exchange.label}...`
     });
   } catch (_e) {
     /* ignore */
@@ -138,7 +141,7 @@ const handleP2pPriceRefreshCallback = async (bot, callbackQuery) => {
     try {
       await bot.sendMessage(
         chatId,
-        `❌ Không lấy được giá ${exchange.label} P2P. Vui lòng thử lại sau.`
+        `❌ 无法获取 ${exchange.label} P2P 价格，请稍后再试。`
       );
     } catch (_e) {
       /* ignore */
