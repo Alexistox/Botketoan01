@@ -120,6 +120,7 @@ const extractMoneyAmountFromImage = async (imageBuffer) => {
 
 Số tiền là số in đậm cạnh "đ" / "VND" / "đồng", thường ngay dưới "Thành công".
 KHÔNG lấy số tài khoản, mã giao dịch, mã tra soát, mã tham chiếu, ngày, giờ.
+Thông báo biến động số dư (vd: "ACB: TK 51491307(VND) - 20,000 luc 20:45 ... So du 50,000"): lấy số ngay sau dấu +/- cạnh (VND) (→ 20000); KHÔNG lấy "Số dư" (50,000), số tài khoản hay mã GD.
 
 Dấu phân cách hàng nghìn (bỏ khi trả về):
 - phẩy: 10,000,000 → 10000000

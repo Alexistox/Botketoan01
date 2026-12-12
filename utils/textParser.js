@@ -40,6 +40,9 @@ const extractMoneyFromText = (text) => {
   
   // Các pattern để tìm số tiền (hỗ trợ đa định dạng số)
   const patterns = [
+    // Thông báo biến động số dư (ACB...): "TK 51491307(VND) - 20,000 luc 20:45 ... So du 50,000"
+    /\(\s*(?:vnd|vnđ)\s*\)\s*[+\-–]\s*(\d{1,3}(?:[,.]\d{3})+(?:[.,]\d{1,2})?|\d+)(?![\d,.]*\d)/gi,
+
     // VPBank và app ngân hàng: "20 000 đ" (khoảng trắng / narrow space là dấu nghìn)
     /(\d{1,3}(?:[ \u00A0\u202F\u2007\u2009]\d{3})+)\s*(?:vnd|vnđ|đồng|dong|đ)(?![a-zA-Z0-9])/gi,
 
@@ -116,6 +119,9 @@ const extractMoneyFromBankNotification = (text) => {
 
   // Patterns ưu tiên cao cho "tiền vào/nhận" (tránh "số dư")
   const highPriorityPatterns = [
+    // Biến động số dư: "TK 51491307(VND) - 20,000 luc ..." (bỏ qua "So du ...")
+    /\(\s*(?:vnd|vnđ)\s*\)\s*[+\-–]\s*(\d{1,3}(?:[,.]\d{3})+(?:[.,]\d{1,2})?|\d+)(?![\d,.]*\d)/gi,
+
     // "20 000 đ" — khoảng trắng nghìn (VPBank)
     /(\d{1,3}(?:[ \u00A0\u202F\u2007\u2009]\d{3})+)\s*(?:vnd|vnđ|đồng|dong|đ)(?![a-zA-Z0-9])/gi,
 
