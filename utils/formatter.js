@@ -1079,11 +1079,11 @@ const formatTelegramMessage = (jsonData, numberFormat = 'formatted') => {
   let output = '';
 
   const currentDate = new Date();
-  output += `${formatTelegramDateTimeHtml(currentDate, 'd', formatDateUS(currentDate))}\n`;
+  const dateHtml = formatTelegramDateTimeHtml(currentDate, 'd', formatDateUS(currentDate));
 
   if (jsonData.depositData && jsonData.depositData.entries && jsonData.depositData.entries.length > 0) {
     const depositCount = jsonData.depositData.totalCount || jsonData.depositData.entries.length;
-    output += `<b>已入账</b> (${depositCount}笔):\n`;
+    output += `${dateHtml} <b>已入账</b> (${depositCount}笔):\n`;
 
     jsonData.depositData.entries.forEach((entry, index) => {
       if (!(entry.messageId && entry.chatLink)) return;
@@ -1092,7 +1092,7 @@ const formatTelegramMessage = (jsonData, numberFormat = 'formatted') => {
     });
     output += '\n';
   } else {
-    output += '<b>已入账</b>(0笔):\n\n';
+    output += `${dateHtml} <b>已入账</b>(0笔):\n\n`;
   }
 
   if (jsonData.paymentData && jsonData.paymentData.entries && jsonData.paymentData.entries.length > 0) {
@@ -1137,11 +1137,11 @@ const formatWithdrawRateMessage = (jsonData, numberFormat = 'formatted') => {
   let output = '';
 
   const currentDate = new Date();
-  output += `${formatTelegramDateTimeHtml(currentDate, 'd', formatDateUS(currentDate))}\n`;
+  const dateHtml = formatTelegramDateTimeHtml(currentDate, 'd', formatDateUS(currentDate));
 
   if (jsonData.depositData && jsonData.depositData.entries && jsonData.depositData.entries.length > 0) {
     const depositCount = jsonData.depositData.totalCount || jsonData.depositData.entries.length;
-    output += `<b>已入账</b> (${depositCount}笔):\n`;
+    output += `${dateHtml} <b>已入账</b> (${depositCount}笔):\n`;
 
     jsonData.depositData.entries.forEach((entry, index) => {
       if (!(entry.messageId && entry.chatLink)) return;
@@ -1150,7 +1150,7 @@ const formatWithdrawRateMessage = (jsonData, numberFormat = 'formatted') => {
     });
     output += '\n';
   } else {
-    output += '<b>已入账</b>(0笔):\n\n';
+    output += `${dateHtml} <b>已入账</b>(0笔):\n\n`;
   }
 
   if (jsonData.paymentData && jsonData.paymentData.entries && jsonData.paymentData.entries.length > 0) {
