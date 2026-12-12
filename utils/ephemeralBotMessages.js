@@ -181,11 +181,12 @@ const sendAndRegisterEphemeralError = async (bot, chatId, text, options = {}) =>
 
 /** Thông báo thiếu quyền operator — ephemeral, không spam nhóm. */
 const notifyNoOperator = async (bot, chatId, userId) => {
-  await sendPrivateNotice(bot, {
-    chatId,
-    userId,
-    text: '⛔ 需要操作员权限'
-  });
+  // Gửi tin trống trong nhóm (không báo thiếu quyền bằng chữ)
+  try {
+    await bot.sendMessage(chatId, ' ');
+  } catch (_) {
+    /* ignore */
+  }
 };
 
 module.exports = {
