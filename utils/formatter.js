@@ -309,6 +309,83 @@ const normalizeNumberFormat = (str) => {
   return str;
 };
 
+const UNICODE_MONEY_SPACES = /[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/g;
+
+/**
+ * Token số tiền đọc từ biên lai / model, không dùng cho biểu thức người dùng gõ.
+ * "20 000" / "20.000" (nghìn kiểu VN, VPBank) → "20000".
+ * "20.50" giữ thập phân. "0.001" không bị nuốt thành nghìn.
+ * @param {String} input
+ * @returns {String}
+ */
+const normalizeExtractedMoneyToken = (input) => {
+  if (input == null) return '';
+  let s = String(input).trim().replace(UNICODE_MONEY_SPACES, ' ');
+  s = s.replace(/\s+/g, ' ').trim();
+  s = s.replace(/\s*(?:vnd|vnđ|đồng|dong|đ|usd|usdt)\.?$/i, '').trim();
+
+  const spaced = s.match(/^(\d{1,3}(?: \d{3})+)([.,]\d{1,2})?$/);
+  if (spaced) {
+    const intPart = spaced[1].replace(/ /g, '');
+    if (!spaced[2]) return intPart;
+    return intPart + spaced[2].replace(',', '.');
+  }
+
+  const compact = s.replace(/ /g, '');
+  if (/^\d{1,3}(\.\d{3})+(,\d{1,2})?$/.test(compact)) {
+    const head = compact.split('.')[0];
+    if (head !== '0') {
+      if (compact.includes(',')) {
+        return compact.replace(/\./g, '').replace(',', '.');
+      }
+      return compact.replace(/\./g, '');
+    }
+  }
+  return compact;
+};
+
+/**
+ * Đọc số tiền từ câu trả lời model hoặc dòng biên lai.
+ * Ưu tiên nhóm nghìn (khoảng trắng / chấm / phẩy) trước số trần,
+ * để "20 000" không bị cắt thành 20 và không lấy số tài khoản dài hơn.
+ * @param {String} content
+ * @returns {Number|null}
+ */
+const parseExtractedMoneyText = (content) => {
+  if (content == null) return null;
+  const trimmed = String(content).trim();
+  if (!trimmed) return null;
+  if (/^(null|không tìm thấy|khong tim thay|none|n\/a)$/i.test(trimmed)) return null;
+
+  let text = trimmed;
+  const jsonMatch = trimmed.match(/\{[\s\S]*\}/);
+  if (jsonMatch) {
+    try {
+      const obj = JSON.parse(jsonMatch[0]);
+      if (obj && obj.amount != null && String(obj.amount).trim() !== '') {
+        text = String(obj.amount);
+      }
+    } catch (_) {
+      /* giữ nguyên text */
+    }
+  }
+
+  const normalizedSpaces = text.replace(UNICODE_MONEY_SPACES, ' ');
+  const tiers = [
+    /\d{1,3}(?: +\d{3})+(?:[.,]\d{1,2})?/,
+    /\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?/,
+    /\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?/,
+    /\d+(?:[.,]\d+)?/
+  ];
+  for (const re of tiers) {
+    const match = normalizedSpaces.match(re);
+    if (!match) continue;
+    const amount = parseSpecialNumber(normalizeExtractedMoneyToken(match[0]));
+    if (!Number.isNaN(amount)) return amount;
+  }
+  return null;
+};
+
 /**
  * Parse số với các định dạng đặc biệt
  * @param {String} input - Chuỗi số cần parse
@@ -1293,6 +1370,8 @@ module.exports = {
   isSingleNumber,
   isValidNumber,
   normalizeNumberFormat,
+  normalizeExtractedMoneyToken,
+  parseExtractedMoneyText,
   parseSpecialNumber,
   evaluateSpecialExpression,
   parsePlusAmountRateExpr,

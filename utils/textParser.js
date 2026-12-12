@@ -1,4 +1,29 @@
-const { parseSpecialNumber } = require('./formatter');
+const { parseSpecialNumber, normalizeExtractedMoneyToken } = require('./formatter');
+
+const pullAmountToken = (match) => {
+  if (!match) return null;
+  const text = String(match);
+  const spaced = text.match(/\d{1,3}(?:[ \u00A0\u202F\u2007\u2009]\d{3})+(?:[.,]\d{1,2})?/);
+  if (spaced) return spaced[0];
+  const grouped = text.match(/\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{1,2})?/);
+  if (grouped) return grouped[0];
+  const plain = text.match(/\d+(?:[.,]\d+)?/);
+  return plain ? plain[0] : null;
+};
+
+const pushParsedAmount = (foundNumbers, match, priority, extra = {}) => {
+  const token = pullAmountToken(match);
+  if (!token) return;
+  const num = parseSpecialNumber(normalizeExtractedMoneyToken(token));
+  if (!isNaN(num) && num > 0) {
+    foundNumbers.push({
+      value: num,
+      original: token,
+      priority,
+      ...extra
+    });
+  }
+};
 
 /**
  * Trích xuất số tiền từ text
@@ -15,6 +40,9 @@ const extractMoneyFromText = (text) => {
   
   // Các pattern để tìm số tiền (hỗ trợ đa định dạng số)
   const patterns = [
+    // VPBank và app ngân hàng: "20 000 đ" (khoảng trắng / narrow space là dấu nghìn)
+    /(\d{1,3}(?:[ \u00A0\u202F\u2007\u2009]\d{3})+)\s*(?:vnd|vnđ|đồng|dong|đ)(?![a-zA-Z0-9])/gi,
+
     // Biên lai tiếng Trung: "- 入款: +600,000 đ"
     /(?:^|\n)\s*[-–•]?\s*入款\s*[:：]\s*\+?\s*(\d{1,3}(?:[,.]\d{3})*(?:\.\d{1,2})?)\s*(?:đ|vnd|vnđ)\b/gi,
 
@@ -52,21 +80,7 @@ const extractMoneyFromText = (text) => {
     
     if (matches) {
       for (const match of matches) {
-        // Trích xuất số từ match
-        const numberMatch = match.match(/(\d+(?:[,.]?\d{3})*(?:[,.]?\d{1,2})?)/);
-        if (numberMatch) {
-          const numberStr = numberMatch[1];
-          
-          // Sử dụng function parseSpecialNumber để xử lý tất cả định dạng số
-          const num = parseSpecialNumber(numberStr);
-          if (!isNaN(num) && num > 0) {
-            foundNumbers.push({
-              value: num,
-              original: numberStr,
-              priority: i // Pattern có index thấp hơn có độ ưu tiên cao hơn
-            });
-          }
-        }
+        pushParsedAmount(foundNumbers, match, i);
       }
     }
   }
@@ -102,6 +116,9 @@ const extractMoneyFromBankNotification = (text) => {
 
   // Patterns ưu tiên cao cho "tiền vào/nhận" (tránh "số dư")
   const highPriorityPatterns = [
+    // "20 000 đ" — khoảng trắng nghìn (VPBank)
+    /(\d{1,3}(?:[ \u00A0\u202F\u2007\u2009]\d{3})+)\s*(?:vnd|vnđ|đồng|dong|đ)(?![a-zA-Z0-9])/gi,
+
     // Biên lai: đầu dòng "- 入款: +600,000 đ" / "入款：600.000 đ"
     /(?:^|\n)\s*[-–•]?\s*入款\s*[:：]\s*\+?\s*(\d{1,3}(?:[,.]\d{3})*(?:\.\d{1,2})?)\s*(?:đ|vnd|vnđ)\b/gi,
 
@@ -125,21 +142,7 @@ const extractMoneyFromBankNotification = (text) => {
     
     if (matches) {
       for (const match of matches) {
-        const numberMatch = match.match(/(\d{1,3}(?:[,.]?\d{3})*(?:\.\d{1,2})?)/);
-        if (numberMatch) {
-          const numberStr = numberMatch[1];
-          
-          // Sử dụng function parseSpecialNumber để xử lý tất cả định dạng số
-          const num = parseSpecialNumber(numberStr);
-          if (!isNaN(num) && num > 0) {
-            foundNumbers.push({
-              value: num,
-              original: numberStr,
-              priority: i, // Ưu tiên cao nhất
-              isHighPriority: true
-            });
-          }
-        }
+        pushParsedAmount(foundNumbers, match, i, { isHighPriority: true });
       }
     }
   }
@@ -187,21 +190,7 @@ const extractMoneyFromBankNotification = (text) => {
           continue;
         }
         
-        const numberMatch = match.match(/(\d{1,3}(?:[,.]?\d{3})*(?:[,.]?\d{1,2})?)/);
-        if (numberMatch) {
-          const numberStr = numberMatch[1];
-          
-          // Sử dụng function parseSpecialNumber để xử lý tất cả định dạng số
-          const num = parseSpecialNumber(numberStr);
-          if (!isNaN(num) && num > 0) {
-            foundNumbers.push({
-              value: num,
-              original: numberStr,
-              priority: i + 100, // Ưu tiên thấp hơn
-              isHighPriority: false
-            });
-          }
-        }
+        pushParsedAmount(foundNumbers, match, i + 100, { isHighPriority: false });
       }
     }
   }
