@@ -102,17 +102,25 @@ const isNeutralExchangeRate = (yValue) => {
   return Number.isFinite(n) && Math.abs(n - 1) < 1e-9;
 };
 
+const SUPERSCRIPT_MAP = { '0': '⁰', '1': '¹', '2': '²', '3': '³', '4': '⁴', '5': '⁵', '6': '⁶', '7': '⁷', '8': '⁸', '9': '⁹', '.': '·', '-': '⁻' };
+const SUBSCRIPT_MAP = { '0': '₀', '1': '₁', '2': '₂', '3': '₃', '4': '₄', '5': '₅', '6': '₆', '7': '₇', '8': '₈', '9': '₉', '.': '.', '-': '₋' };
+
+const toScriptDigits = (value, map) =>
+  String(value).replace(/[0-9.\-]/g, (ch) => map[ch] || ch);
+
 /**
- * Hậu tố *x/y sau số tiền trong dòng giao dịch.
- * Bỏ *1 và/hoặc /1 khi trung tính: *0.92/1 → *0.92; *1/14600 → /14600; *1/1 → "".
+ * Hậu tố x/y sau số tiền trong dòng giao dịch: x chỉ số trên, y chỉ số dưới.
+ * Bỏ phần trung tính: y=1 → chỉ x (⁰·⁹²); x=1 → ⁄₁₄₆₀₀; cả hai =1 → "".
  */
 const formatDepositRateSuffix = (rateFactor, yValue) => {
   const xNeutral = isNeutralRateFactor(rateFactor);
   const yNeutral = isNeutralExchangeRate(yValue);
   if (xNeutral && yNeutral) return '';
-  if (xNeutral) return `/${yValue}`;
-  if (yNeutral) return `\\*${rateFactor}`;
-  return `\\*${rateFactor}/${yValue}`;
+  const sup = toScriptDigits(rateFactor, SUPERSCRIPT_MAP);
+  const sub = toScriptDigits(yValue, SUBSCRIPT_MAP);
+  if (xNeutral) return ` ⁄${sub}`;
+  if (yNeutral) return ` ${sup}`;
+  return ` ${sup}⁄${sub}`;
 };
 
 /**
@@ -907,6 +915,15 @@ const formatTimeString = (date) => {
   });
 };
 
+/** Giờ:phút 24h cho dòng giao dịch trong báo cáo (không có giây). */
+const formatTimeShort = (date) =>
+  date.toLocaleTimeString('en-GB', {
+    timeZone: 'Asia/Phnom_Penh',
+    hour12: false,
+    hour: '2-digit',
+    minute: '2-digit'
+  });
+
 const escapeHtml = (text) =>
   String(text == null ? '' : text)
     .replace(/&/g, '&amp;')
@@ -980,7 +997,7 @@ const formatReportEntryLineHtml = (entry, markerHtml, idLabel, idPrefixed = fals
 
   if (ts && !Number.isNaN(ts.getTime())) {
     // Không dùng format=T (client có thể hiện AM/PM); hiện fallback 24h cố định
-    timeHtml = formatTelegramDateTimeHtml(ts, '', formatTimeString(ts));
+    timeHtml = formatTelegramDateTimeHtml(ts, '', formatTimeShort(ts));
     rest = timeMatch ? details.slice(timeMatch[0].length) : details.replace(/^\S+\s*/, '');
   } else if (timeMatch) {
     timeHtml = `<code>${escapeHtml(timeMatch[1])}</code>`;
@@ -1040,7 +1057,7 @@ const getGroupNumberFormat = async (chatId) => {
 /**
  * Marker HTML cho dòng giao dịch mới nhất trong báo cáo.
  */
-const newestEntryMarker = (isNewest) => (isNewest ? '<b>📌</b> ' : '');
+const newestEntryMarker = (isNewest) => (isNewest ? '<b>🆕</b> ' : '');
 
 /**
  * Chèn marker ngay sau `` `HH:MM:SS` `` (trước số tiền / phần còn lại của details).
@@ -1385,6 +1402,7 @@ module.exports = {
   formatSenderForReportMarkdown,
   formatDateUS,
   formatTimeString,
+  formatTimeShort,
   formatTelegramDateTimeHtml,
   escapeHtml,
   getUserNumberFormat,
