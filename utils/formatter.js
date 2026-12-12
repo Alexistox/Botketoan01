@@ -1167,10 +1167,18 @@ const formatWithdrawRateMessage = (jsonData, numberFormat = 'formatted') => {
     output += '<b>已下发</b>(0笔):\n\n';
   }
 
-  output += `总入款: ${escapeHtml(formatSmart(coerceReportNumber(jsonData.totalDepositVND), numberFormat))}|  ${escapeHtml(formatSmart(coerceReportNumber(jsonData.totalDepositUSDT), numberFormat))}  ${escapeHtml(jsonData.currencyUnit || 'USDT')}\n`;
+  const hasDepositTotals =
+    coerceReportNumber(jsonData.totalDepositVND) !== 0 ||
+    coerceReportNumber(jsonData.totalDepositUSDT) !== 0;
+
+  if (hasDepositTotals) {
+    output += `总入款: ${escapeHtml(formatSmart(coerceReportNumber(jsonData.totalDepositVND), numberFormat))}|  ${escapeHtml(formatSmart(coerceReportNumber(jsonData.totalDepositUSDT), numberFormat))}  ${escapeHtml(jsonData.currencyUnit || 'USDT')}\n`;
+  }
   output += `总出款: ${escapeHtml(formatSmart(coerceReportNumber(jsonData.totalWithdrawVND), numberFormat))}|  ${escapeHtml(formatSmart(coerceReportNumber(jsonData.totalWithdrawUSDT), numberFormat))}  ${escapeHtml(jsonData.currencyUnit || 'USDT')}\n`;
 
-  output += `入款费率：${escapeHtml(String(jsonData.rate))} | 入款汇率：${escapeHtml(String(jsonData.exchangeRate))}\n`;
+  if (hasDepositTotals) {
+    output += `入款费率：${escapeHtml(String(jsonData.rate))} | 入款汇率：${escapeHtml(String(jsonData.exchangeRate))}\n`;
+  }
   output += `出款费率：${escapeHtml(String(jsonData.withdrawRate))} | 出款汇率：${escapeHtml(String(jsonData.withdrawExchangeRate))}\n`;
 
   if (jsonData.withdrawExample) {
