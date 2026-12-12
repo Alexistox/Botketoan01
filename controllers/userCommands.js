@@ -4,6 +4,7 @@ const Config = require('../models/Config');
 const { isTrc20Address } = require('../utils/formatter');
 const { migrateUserGroupsToOperators } = require('../utils/dataConverter');
 const { isUserOwner, isUserAdmin, isUserOperator, extractUserFromCommand } = require('../utils/permissions');
+const { notifyNoOperator, answerToast } = require('../utils/ephemeralBotMessages');
 const Transaction = require('../models/Transaction');
 const fs = require('fs');
 const path = require('path');
@@ -911,7 +912,7 @@ const handleAddInlineCommand = async (bot, msg) => {
     
     // Kiểm tra quyền Operator
     if (!(await isUserOperator(userId, chatId))) {
-      bot.sendMessage(chatId, "⛔ 您无权使用此命令！需要操作员权限。");
+      await notifyNoOperator(bot, chatId, userId);
       return;
     }
     
@@ -990,7 +991,7 @@ const handleRemoveInlineCommand = async (bot, msg) => {
     
     // Kiểm tra quyền Operator
     if (!(await isUserOperator(userId, chatId))) {
-      bot.sendMessage(chatId, "⛔ 您无权使用此命令！需要操作员权限。");
+      await notifyNoOperator(bot, chatId, userId);
       return;
     }
     
@@ -1107,54 +1108,43 @@ const handleInlineButtonCallback = async (bot, callbackQuery) => {
     const chatId = callbackQuery.message.chat.id;
     const userId = callbackQuery.from.id;
     const command = callbackQuery.data;
+    const { answerToast } = require('../utils/ephemeralBotMessages');
     const {
       parseRefreshCallback,
       handleP2pPriceRefreshCallback
     } = require('./p2pPriceCommands');
     const isP2pRefresh = !!parseRefreshCallback(command);
 
-    // Nút refresh tự answerCallbackQuery bên trong; các nút khác answer sớm
-    if (!isP2pRefresh) {
-      await bot.answerCallbackQuery(callbackQuery.id);
-    }
-
-    // Kiểm tra quyền người dùng
-    if (!(await isUserOperator(userId, chatId))) {
-      if (isP2pRefresh) {
-        try {
-          await bot.answerCallbackQuery(callbackQuery.id, {
-            text: '⛔ 需要操作员权限',
-            show_alert: true
-          });
-        } catch (_e) {
-          /* ignore */
-        }
-      } else {
-        bot.sendMessage(chatId, "⛔ 您无权使用此功能！需要操作员权限。");
-      }
-      return;
-    }
-
     if (isP2pRefresh) {
       await handleP2pPriceRefreshCallback(bot, callbackQuery);
       return;
     }
 
-    // Tạo một tin nhắn mới với nội dung của nút
+    // Kiểm tra quyền — toast, không spam nhóm
+    if (!(await isUserOperator(userId, chatId))) {
+      await answerToast(bot, callbackQuery.id, '⛔ 需要操作员权限', true);
+      return;
+    }
+
+    await bot.answerCallbackQuery(callbackQuery.id);
+
+    // Tái sử dụng logic xử lý lệnh
     const msg = {
       chat: { id: chatId },
       from: callbackQuery.from,
       text: command,
       message_id: callbackQuery.message.message_id
     };
-    
-    // Gửi tin nhắn đến hàm xử lý tin nhắn
-    // Đây là một kỹ thuật để tái sử dụng logic xử lý lệnh
     const { handleMessage } = require('./messageController');
     await handleMessage(bot, msg);
-    
   } catch (error) {
     console.error('Error in handleInlineButtonCallback:', error);
+    try {
+      const { answerToast } = require('../utils/ephemeralBotMessages');
+      await answerToast(bot, callbackQuery.id, '处理失败，请稍后再试', true);
+    } catch (_) {
+      /* ignore */
+    }
   }
 };
 
@@ -1168,7 +1158,7 @@ const handleEnableButtonsCommand = async (bot, msg) => {
     
     // Kiểm tra quyền Operator
     if (!(await isUserOperator(userId, chatId))) {
-      bot.sendMessage(chatId, "⛔ 您无权使用此命令！需要操作员权限。");
+      await notifyNoOperator(bot, chatId, userId);
       return;
     }
     
@@ -1203,7 +1193,7 @@ const handleDisableButtonsCommand = async (bot, msg) => {
     
     // Kiểm tra quyền Operator
     if (!(await isUserOperator(userId, chatId))) {
-      bot.sendMessage(chatId, "⛔ 您无权使用此命令！需要操作员权限。");
+      await notifyNoOperator(bot, chatId, userId);
       return;
     }
     
@@ -1291,7 +1281,7 @@ const handleAddInline2Command = async (bot, msg) => {
   const chatId = msg.chat.id;
   const userId = msg.from.id;
   if (!(await isUserOperator(userId, chatId))) {
-    bot.sendMessage(chatId, "⛔ 您无权使用此命令！需要操作员权限。");
+    await notifyNoOperator(bot, chatId, userId);
     return;
   }
   const args = msg.text.split(' ');
@@ -1316,7 +1306,7 @@ const handleRemoveInline2Command = async (bot, msg) => {
   const chatId = msg.chat.id;
   const userId = msg.from.id;
   if (!(await isUserOperator(userId, chatId))) {
-    bot.sendMessage(chatId, "⛔ 您无权使用此命令！需要操作员权限。");
+    await notifyNoOperator(bot, chatId, userId);
     return;
   }
   const args = msg.text.split(' ');
@@ -1363,7 +1353,7 @@ const handleChatWithButtons2Command = async (bot, msg) => {
   const chatId = msg.chat.id;
   const userId = msg.from.id;
   if (!(await isUserOperator(userId, chatId))) {
-    bot.sendMessage(chatId, "⛔ 您无权使用此命令！需要操作员权限。");
+    await notifyNoOperator(bot, chatId, userId);
     return;
   }
   const buttons = readButtons2();

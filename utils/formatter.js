@@ -102,17 +102,25 @@ const isNeutralExchangeRate = (yValue) => {
   return Number.isFinite(n) && Math.abs(n - 1) < 1e-9;
 };
 
+const SUPERSCRIPT_MAP = { '0': '⁰', '1': '¹', '2': '²', '3': '³', '4': '⁴', '5': '⁵', '6': '⁶', '7': '⁷', '8': '⁸', '9': '⁹', '.': '·', '-': '⁻' };
+const SUBSCRIPT_MAP = { '0': '₀', '1': '₁', '2': '₂', '3': '₃', '4': '₄', '5': '₅', '6': '₆', '7': '₇', '8': '₈', '9': '₉', '.': '.', '-': '₋' };
+
+const toScriptDigits = (value, map) =>
+  String(value).replace(/[0-9.\-]/g, (ch) => map[ch] || ch);
+
 /**
- * Hậu tố *x/y sau số tiền trong dòng giao dịch.
- * Bỏ *1 và/hoặc /1 khi trung tính: *0.92/1 → *0.92; *1/14600 → /14600; *1/1 → "".
+ * Hậu tố x/y sau số tiền trong dòng giao dịch: x chỉ số trên, y chỉ số dưới.
+ * Bỏ phần trung tính: y=1 → chỉ x (⁰·⁹²); x=1 → ⁄₁₄₆₀₀; cả hai =1 → "".
  */
 const formatDepositRateSuffix = (rateFactor, yValue) => {
   const xNeutral = isNeutralRateFactor(rateFactor);
   const yNeutral = isNeutralExchangeRate(yValue);
   if (xNeutral && yNeutral) return '';
-  if (xNeutral) return `/${yValue}`;
-  if (yNeutral) return `\\*${rateFactor}`;
-  return `\\*${rateFactor}/${yValue}`;
+  const sup = toScriptDigits(rateFactor, SUPERSCRIPT_MAP);
+  const sub = toScriptDigits(yValue, SUBSCRIPT_MAP);
+  if (xNeutral) return ` ⁄${sub}`;
+  if (yNeutral) return ` ${sup}`;
+  return ` ${sup}⁄${sub}`;
 };
 
 /**
@@ -307,6 +315,83 @@ const normalizeNumberFormat = (str) => {
   }
   
   return str;
+};
+
+const UNICODE_MONEY_SPACES = /[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/g;
+
+/**
+ * Token số tiền đọc từ biên lai / model, không dùng cho biểu thức người dùng gõ.
+ * "20 000" / "20.000" (nghìn kiểu VN, VPBank) → "20000".
+ * "20.50" giữ thập phân. "0.001" không bị nuốt thành nghìn.
+ * @param {String} input
+ * @returns {String}
+ */
+const normalizeExtractedMoneyToken = (input) => {
+  if (input == null) return '';
+  let s = String(input).trim().replace(UNICODE_MONEY_SPACES, ' ');
+  s = s.replace(/\s+/g, ' ').trim();
+  s = s.replace(/\s*(?:vnd|vnđ|đồng|dong|đ|usd|usdt)\.?$/i, '').trim();
+
+  const spaced = s.match(/^(\d{1,3}(?: \d{3})+)([.,]\d{1,2})?$/);
+  if (spaced) {
+    const intPart = spaced[1].replace(/ /g, '');
+    if (!spaced[2]) return intPart;
+    return intPart + spaced[2].replace(',', '.');
+  }
+
+  const compact = s.replace(/ /g, '');
+  if (/^\d{1,3}(\.\d{3})+(,\d{1,2})?$/.test(compact)) {
+    const head = compact.split('.')[0];
+    if (head !== '0') {
+      if (compact.includes(',')) {
+        return compact.replace(/\./g, '').replace(',', '.');
+      }
+      return compact.replace(/\./g, '');
+    }
+  }
+  return compact;
+};
+
+/**
+ * Đọc số tiền từ câu trả lời model hoặc dòng biên lai.
+ * Ưu tiên nhóm nghìn (khoảng trắng / chấm / phẩy) trước số trần,
+ * để "20 000" không bị cắt thành 20 và không lấy số tài khoản dài hơn.
+ * @param {String} content
+ * @returns {Number|null}
+ */
+const parseExtractedMoneyText = (content) => {
+  if (content == null) return null;
+  const trimmed = String(content).trim();
+  if (!trimmed) return null;
+  if (/^(null|không tìm thấy|khong tim thay|none|n\/a)$/i.test(trimmed)) return null;
+
+  let text = trimmed;
+  const jsonMatch = trimmed.match(/\{[\s\S]*\}/);
+  if (jsonMatch) {
+    try {
+      const obj = JSON.parse(jsonMatch[0]);
+      if (obj && obj.amount != null && String(obj.amount).trim() !== '') {
+        text = String(obj.amount);
+      }
+    } catch (_) {
+      /* giữ nguyên text */
+    }
+  }
+
+  const normalizedSpaces = text.replace(UNICODE_MONEY_SPACES, ' ');
+  const tiers = [
+    /\d{1,3}(?: +\d{3})+(?:[.,]\d{1,2})?/,
+    /\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?/,
+    /\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?/,
+    /\d+(?:[.,]\d+)?/
+  ];
+  for (const re of tiers) {
+    const match = normalizedSpaces.match(re);
+    if (!match) continue;
+    const amount = parseSpecialNumber(normalizeExtractedMoneyToken(match[0]));
+    if (!Number.isNaN(amount)) return amount;
+  }
+  return null;
 };
 
 /**
@@ -830,6 +915,15 @@ const formatTimeString = (date) => {
   });
 };
 
+/** Giờ:phút 24h cho dòng giao dịch trong báo cáo (không có giây). */
+const formatTimeShort = (date) =>
+  date.toLocaleTimeString('en-GB', {
+    timeZone: 'Asia/Phnom_Penh',
+    hour12: false,
+    hour: '2-digit',
+    minute: '2-digit'
+  });
+
 const escapeHtml = (text) =>
   String(text == null ? '' : text)
     .replace(/&/g, '&amp;')
@@ -903,7 +997,7 @@ const formatReportEntryLineHtml = (entry, markerHtml, idLabel, idPrefixed = fals
 
   if (ts && !Number.isNaN(ts.getTime())) {
     // Không dùng format=T (client có thể hiện AM/PM); hiện fallback 24h cố định
-    timeHtml = formatTelegramDateTimeHtml(ts, '', formatTimeString(ts));
+    timeHtml = formatTelegramDateTimeHtml(ts, '', formatTimeShort(ts));
     rest = timeMatch ? details.slice(timeMatch[0].length) : details.replace(/^\S+\s*/, '');
   } else if (timeMatch) {
     timeHtml = `<code>${escapeHtml(timeMatch[1])}</code>`;
@@ -963,7 +1057,7 @@ const getGroupNumberFormat = async (chatId) => {
 /**
  * Marker HTML cho dòng giao dịch mới nhất trong báo cáo.
  */
-const newestEntryMarker = (isNewest) => (isNewest ? '<b>📌</b> ' : '');
+const newestEntryMarker = (isNewest) => (isNewest ? '<b>🆕</b> ' : '');
 
 /**
  * Chèn marker ngay sau `` `HH:MM:SS` `` (trước số tiền / phần còn lại của details).
@@ -985,11 +1079,11 @@ const formatTelegramMessage = (jsonData, numberFormat = 'formatted') => {
   let output = '';
 
   const currentDate = new Date();
-  output += `${formatTelegramDateTimeHtml(currentDate, 'd', formatDateUS(currentDate))}\n`;
+  const dateHtml = formatTelegramDateTimeHtml(currentDate, 'd', formatDateUS(currentDate));
 
   if (jsonData.depositData && jsonData.depositData.entries && jsonData.depositData.entries.length > 0) {
     const depositCount = jsonData.depositData.totalCount || jsonData.depositData.entries.length;
-    output += `<b>已入账</b> (${depositCount}笔):\n`;
+    output += `${dateHtml} <b>已入账</b> (${depositCount}笔):\n`;
 
     jsonData.depositData.entries.forEach((entry, index) => {
       if (!(entry.messageId && entry.chatLink)) return;
@@ -998,7 +1092,7 @@ const formatTelegramMessage = (jsonData, numberFormat = 'formatted') => {
     });
     output += '\n';
   } else {
-    output += '<b>已入账</b>(0笔):\n\n';
+    output += `${dateHtml} <b>已入账</b>(0笔):\n\n`;
   }
 
   if (jsonData.paymentData && jsonData.paymentData.entries && jsonData.paymentData.entries.length > 0) {
@@ -1043,11 +1137,11 @@ const formatWithdrawRateMessage = (jsonData, numberFormat = 'formatted') => {
   let output = '';
 
   const currentDate = new Date();
-  output += `${formatTelegramDateTimeHtml(currentDate, 'd', formatDateUS(currentDate))}\n`;
+  const dateHtml = formatTelegramDateTimeHtml(currentDate, 'd', formatDateUS(currentDate));
 
   if (jsonData.depositData && jsonData.depositData.entries && jsonData.depositData.entries.length > 0) {
     const depositCount = jsonData.depositData.totalCount || jsonData.depositData.entries.length;
-    output += `<b>已入账</b> (${depositCount}笔):\n`;
+    output += `${dateHtml} <b>已入账</b> (${depositCount}笔):\n`;
 
     jsonData.depositData.entries.forEach((entry, index) => {
       if (!(entry.messageId && entry.chatLink)) return;
@@ -1056,7 +1150,7 @@ const formatWithdrawRateMessage = (jsonData, numberFormat = 'formatted') => {
     });
     output += '\n';
   } else {
-    output += '<b>已入账</b>(0笔):\n\n';
+    output += `${dateHtml} <b>已入账</b>(0笔):\n\n`;
   }
 
   if (jsonData.paymentData && jsonData.paymentData.entries && jsonData.paymentData.entries.length > 0) {
@@ -1073,10 +1167,18 @@ const formatWithdrawRateMessage = (jsonData, numberFormat = 'formatted') => {
     output += '<b>已下发</b>(0笔):\n\n';
   }
 
-  output += `总入款: ${escapeHtml(formatSmart(coerceReportNumber(jsonData.totalDepositVND), numberFormat))}|  ${escapeHtml(formatSmart(coerceReportNumber(jsonData.totalDepositUSDT), numberFormat))}  ${escapeHtml(jsonData.currencyUnit || 'USDT')}\n`;
+  const hasDepositTotals =
+    coerceReportNumber(jsonData.totalDepositVND) !== 0 ||
+    coerceReportNumber(jsonData.totalDepositUSDT) !== 0;
+
+  if (hasDepositTotals) {
+    output += `总入款: ${escapeHtml(formatSmart(coerceReportNumber(jsonData.totalDepositVND), numberFormat))}|  ${escapeHtml(formatSmart(coerceReportNumber(jsonData.totalDepositUSDT), numberFormat))}  ${escapeHtml(jsonData.currencyUnit || 'USDT')}\n`;
+  }
   output += `总出款: ${escapeHtml(formatSmart(coerceReportNumber(jsonData.totalWithdrawVND), numberFormat))}|  ${escapeHtml(formatSmart(coerceReportNumber(jsonData.totalWithdrawUSDT), numberFormat))}  ${escapeHtml(jsonData.currencyUnit || 'USDT')}\n`;
 
-  output += `入款费率：${escapeHtml(String(jsonData.rate))} | 入款汇率：${escapeHtml(String(jsonData.exchangeRate))}\n`;
+  if (hasDepositTotals) {
+    output += `入款费率：${escapeHtml(String(jsonData.rate))} | 入款汇率：${escapeHtml(String(jsonData.exchangeRate))}\n`;
+  }
   output += `出款费率：${escapeHtml(String(jsonData.withdrawRate))} | 出款汇率：${escapeHtml(String(jsonData.withdrawExchangeRate))}\n`;
 
   if (jsonData.withdrawExample) {
@@ -1293,6 +1395,8 @@ module.exports = {
   isSingleNumber,
   isValidNumber,
   normalizeNumberFormat,
+  normalizeExtractedMoneyToken,
+  parseExtractedMoneyText,
   parseSpecialNumber,
   evaluateSpecialExpression,
   parsePlusAmountRateExpr,
@@ -1306,6 +1410,7 @@ module.exports = {
   formatSenderForReportMarkdown,
   formatDateUS,
   formatTimeString,
+  formatTimeShort,
   formatTelegramDateTimeHtml,
   escapeHtml,
   getUserNumberFormat,

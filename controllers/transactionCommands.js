@@ -2,7 +2,7 @@ const Group = require('../models/Group');
 const Transaction = require('../models/Transaction');
 const Card = require('../models/Card');
 const Config = require('../models/Config');
-const { formatSmart, formatRateValue, formatRateFactor, formatDepositRateSuffix, formatTelegramMessage, formatWithdrawRateMessage, formatSenderForReportMarkdown, isSingleNumber, isValidNumber, parseSpecialNumber, evaluateSpecialExpression, parsePlusAmountRateExpr, resolvePlusXyDefaults, resolveMinusXyDefaults, formatDateUS, formatTimeString, getUserNumberFormat, getGroupNumberFormat } = require('../utils/formatter');
+const { formatSmart, formatRateValue, formatRateFactor, formatDepositRateSuffix, formatTelegramMessage, formatWithdrawRateMessage, formatSenderForReportMarkdown, isSingleNumber, isValidNumber, parseSpecialNumber, evaluateSpecialExpression, parsePlusAmountRateExpr, resolvePlusXyDefaults, resolveMinusXyDefaults, formatDateUS, formatTimeString, formatTimeShort, getUserNumberFormat, getGroupNumberFormat } = require('../utils/formatter');
 const { getDepositHistory, getPaymentHistory, getCardSummary } = require('./groupCommands');
 const { getButtonsStatus, getInlineKeyboard } = require('./userCommands');
 const { sendReportWithReveal } = require('../utils/reportStream');
@@ -188,9 +188,9 @@ const handlePlusCommand = async (bot, msg) => {
     let details;
     const rateSuffix = formatDepositRateSuffix(rateFactor, yValue);
     if (cardCode) {
-      details = `\`${formatTimeString(new Date())}\` *${formatSmart(amountVND, userFormat)}*${rateSuffix} = ${formatSmart(newUSDT, userFormat)} (${cardCode}) ${senderMd}`;
+      details = `\`${formatTimeShort(new Date())}\` *${formatSmart(amountVND, userFormat)}*${rateSuffix} = ${formatSmart(newUSDT, userFormat)} (${cardCode}) ${senderMd}`;
     } else {
-      details = `\`${formatTimeString(new Date())}\` *${formatSmart(amountVND, userFormat)}*${rateSuffix} = ${formatSmart(newUSDT, userFormat)} ${senderMd}`;
+      details = `\`${formatTimeShort(new Date())}\` *${formatSmart(amountVND, userFormat)}*${rateSuffix} = ${formatSmart(newUSDT, userFormat)} ${senderMd}`;
     }
     
     // Lưu giao dịch mới
@@ -423,9 +423,9 @@ const handleMinusCommand = async (bot, msg) => {
     let details;
     const rateSuffix = formatDepositRateSuffix(rateFactor, yValue);
     if (cardCode) {
-      details = `\`${formatTimeString(new Date())}\` -*${formatSmart(amountVND, userFormat)}*${rateSuffix} = ${formatSmart(minusUSDT, userFormat)} (${cardCode}) ${senderMd}`;
+      details = `\`${formatTimeShort(new Date())}\` -*${formatSmart(amountVND, userFormat)}*${rateSuffix} = ${formatSmart(minusUSDT, userFormat)} (${cardCode}) ${senderMd}`;
     } else {
-      details = `\`${formatTimeString(new Date())}\` -*${formatSmart(amountVND, userFormat)}*${rateSuffix} = ${formatSmart(minusUSDT, userFormat)} ${senderMd}`;
+      details = `\`${formatTimeShort(new Date())}\` -*${formatSmart(amountVND, userFormat)}*${rateSuffix} = ${formatSmart(minusUSDT, userFormat)} ${senderMd}`;
     }
     // Lưu giao dịch mới
     const transaction = new Transaction({
@@ -641,9 +641,9 @@ const handlePercentCommand = async (bot, msg) => {
     // Tạo chi tiết giao dịch
     let details;
     if (cardCode) {
-      details = `\`${formatTimeString(new Date())}\`    *${formatSmart(payUSDT, userFormat)}*  ${currencyUnit} (${cardCode}) ${senderMd}`;
+      details = `\`${formatTimeShort(new Date())}\`    *${formatSmart(payUSDT, userFormat)}*  ${currencyUnit} (${cardCode}) ${senderMd}`;
     } else {
-      details = `\`${formatTimeString(new Date())}\`    *${formatSmart(payUSDT, userFormat)}*  ${currencyUnit} ${senderMd}`;
+      details = `\`${formatTimeShort(new Date())}\`    *${formatSmart(payUSDT, userFormat)}*  ${currencyUnit} ${senderMd}`;
     }
     
     // Lưu giao dịch mới

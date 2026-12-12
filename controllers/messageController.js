@@ -85,7 +85,8 @@ const {
   isXufeiCommand,
   handleXufeiCommand,
   isServerFeeActive,
-  buildOpenPaymentMessage
+  buildOpenPaymentMessage,
+  canControlServerFee
 } = require('../services/serverFeeService');
 
 const replyServerFeeLocked = async (bot, chatId) => {
@@ -191,7 +192,8 @@ const handleMessage = async (bot, msg, cache) => {
     if (
       looksLikeLedgerOrBotCommand(messageText) &&
       !isServerFeeExemptMessage(messageText) &&
-      !(await isServerFeeActive())
+      !(await isServerFeeActive()) &&
+      !(await canControlServerFee(userId))
     ) {
       await replyServerFeeLocked(bot, chatId);
       return;

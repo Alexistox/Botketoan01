@@ -2,7 +2,7 @@
  * Nhận dạng label đa ngôn ngữ cho tin nhắn VietQR (key : value).
  */
 
-const { parseSpecialNumber } = require('./formatter');
+const { parseSpecialNumber, normalizeExtractedMoneyToken } = require('./formatter');
 const { findBankCode } = require('./bankMapping');
 
 /** Chuẩn hóa phần key trước dấu : */
@@ -200,22 +200,7 @@ function extractAccountDigits(value) {
 
 /** Chuẩn hóa phần số tiền trước khi parseSpecialNumber */
 function normalizeAmountRaw(value) {
-  let s = String(value)
-    .replace(/\b(vnd|đ|dong|vnđ|vnd\.)\b/gi, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-
-  // Định dạng VN: 500.000, 1.234.567 (dấu chấm phân cách nghìn; tránh nhầm với 0.001)
-  const vnThousands = s.replace(/\s/g, '');
-  if (/^\d{1,3}(\.\d{3})+$/.test(vnThousands)) {
-    return vnThousands.replace(/\./g, '');
-  }
-  const oneDot = vnThousands.match(/^(\d{1,3})\.(\d{3})$/);
-  if (oneDot && oneDot[1] !== '0') {
-    return oneDot[1] + oneDot[2];
-  }
-
-  return s;
+  return normalizeExtractedMoneyToken(value);
 }
 
 /** Dòng chỉ là nhãn field (vd "银行卡", "持卡人", "银行名称：") — không có value cùng dòng */

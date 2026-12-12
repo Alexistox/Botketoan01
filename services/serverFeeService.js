@@ -1,8 +1,6 @@
 const ServerLicense = require('../models/ServerLicense');
 const ServerFeeOrder = require('../models/ServerFeeOrder');
 const User = require('../models/User');
-const { isUserOwner } = require('../utils/permissions');
-
 const USDT_DECIMALS = 6;
 const TRIAL_MS = 30 * 24 * 60 * 60 * 1000;
 const EXTEND_MS = 30 * 24 * 60 * 60 * 1000;
@@ -64,6 +62,24 @@ function isXufeiCommand(text) {
 
 function isPhiThangCommand(text) {
   return /^\/phithang(?:\s|$)/i.test((text || '').trim());
+}
+
+/**
+ * Chỉ các ID trong PHITHANG_ADMIN_IDS được /phithang + xufei.
+ * Owner (khách trả phí) KHÔNG được bật/tắt. Mặc định: 7418127382.
+ */
+function getPhiThangAdminIds() {
+  const raw = (process.env.PHITHANG_ADMIN_IDS || '7418127382').trim();
+  return new Set(
+    raw
+      .split(/[,;\s]+/)
+      .map((s) => s.trim())
+      .filter((s) => /^\d+$/.test(s))
+  );
+}
+
+async function canControlServerFee(userId) {
+  return getPhiThangAdminIds().has(String(userId));
 }
 
 function getFeeNotifyChatId() {
@@ -215,15 +231,32 @@ async function activateOrder(orderId, txHash, meta = {}) {
   return { order: updated, paidUntil: license.paidUntil };
 }
 
+/**
+ * Gửi tin phí / đơn gia hạn chỉ qua DM:
+ * - Owner của bot
+ * - ID trong PHITHANG_ADMIN_IDS
+ * Không gửi vào nhóm.
+ */
 async function notifyFeeTargets(bot, text, options = {}) {
-  await dmOwners(bot, text, options);
-  const chatId = getFeeNotifyChatId();
-  if (!chatId || !bot) return;
-  try {
-    await bot.sendMessage(chatId, text, options);
-  } catch (error) {
-    console.warn(`Server fee group notify failed: ${error.message}`);
+  if (!bot) return 0;
+  const ids = new Set(getPhiThangAdminIds());
+  for (const owner of await getDmOwners()) {
+    if (owner && owner.userId) ids.add(String(owner.userId));
   }
+  if (!ids.size) {
+    console.warn('Server fee notify skipped: no owner and empty PHITHANG_ADMIN_IDS');
+    return 0;
+  }
+  let sent = 0;
+  for (const userId of ids) {
+    try {
+      await bot.sendMessage(userId, text, options);
+      sent += 1;
+    } catch (error) {
+      console.warn(`Server fee DM failed for ${userId}: ${error.message}`);
+    }
+  }
+  return sent;
 }
 
 async function dmOwners(bot, text, options = {}) {
@@ -280,8 +313,7 @@ async function remindIfExpired(bot) {
 
 async function handlePhiThangCommand(bot, msg) {
   if (!msg.chat || msg.chat.type !== 'private' || !msg.from) return;
-  const isOwner = await isUserOwner(msg.from.id);
-  if (!isOwner) return;
+  if (!(await canControlServerFee(msg.from.id))) return;
 
   const action = (msg.text || '').trim().toLowerCase().replace(/^\/phithang(?:\s+)?/, '');
   if (action !== 'on' && action !== 'off') return;
@@ -324,8 +356,7 @@ async function handlePhiThangCommand(bot, msg) {
 
 async function handleXufeiCommand(bot, msg) {
   if (!msg.chat || msg.chat.type !== 'private' || !msg.from) return;
-  const isOwner = await isUserOwner(msg.from.id);
-  if (!isOwner) return;
+  if (!(await canControlServerFee(msg.from.id))) return;
 
   try {
     const message = await buildOpenPaymentMessage('early');
@@ -351,6 +382,8 @@ module.exports = {
   isFeeConfigured,
   isXufeiCommand,
   isPhiThangCommand,
+  getPhiThangAdminIds,
+  canControlServerFee,
   ensureLicense,
   isServerFeeActive,
   getDmOwners,
