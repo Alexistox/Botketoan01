@@ -96,6 +96,25 @@ const isNeutralRateFactor = (rateFactorStr) => {
   return Number.isFinite(n) && Math.abs(n - 1) < 1e-9;
 };
 
+/** true khi 汇率 y = 1 (không cần hiện /1) */
+const isNeutralExchangeRate = (yValue) => {
+  const n = Number(yValue);
+  return Number.isFinite(n) && Math.abs(n - 1) < 1e-9;
+};
+
+/**
+ * Hậu tố *x/y sau số tiền trong dòng giao dịch.
+ * Bỏ *1 và/hoặc /1 khi trung tính: *0.92/1 → *0.92; *1/14600 → /14600; *1/1 → "".
+ */
+const formatDepositRateSuffix = (rateFactor, yValue) => {
+  const xNeutral = isNeutralRateFactor(rateFactor);
+  const yNeutral = isNeutralExchangeRate(yValue);
+  if (xNeutral && yNeutral) return '';
+  if (xNeutral) return `/${yValue}`;
+  if (yNeutral) return `\\*${rateFactor}`;
+  return `\\*${rateFactor}/${yValue}`;
+};
+
 /**
  * Chuyển giá trị báo cáo (số thô hoặc chuỗi đã format có dấu phẩy nghìn) sang số.
  * parseFloat("5,186,000") chỉ được 5 — gây sai tổng 总入款/总出款.
@@ -288,6 +307,83 @@ const normalizeNumberFormat = (str) => {
   }
   
   return str;
+};
+
+const UNICODE_MONEY_SPACES = /[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/g;
+
+/**
+ * Token số tiền đọc từ biên lai / model, không dùng cho biểu thức người dùng gõ.
+ * "20 000" / "20.000" (nghìn kiểu VN, VPBank) → "20000".
+ * "20.50" giữ thập phân. "0.001" không bị nuốt thành nghìn.
+ * @param {String} input
+ * @returns {String}
+ */
+const normalizeExtractedMoneyToken = (input) => {
+  if (input == null) return '';
+  let s = String(input).trim().replace(UNICODE_MONEY_SPACES, ' ');
+  s = s.replace(/\s+/g, ' ').trim();
+  s = s.replace(/\s*(?:vnd|vnđ|đồng|dong|đ|usd|usdt)\.?$/i, '').trim();
+
+  const spaced = s.match(/^(\d{1,3}(?: \d{3})+)([.,]\d{1,2})?$/);
+  if (spaced) {
+    const intPart = spaced[1].replace(/ /g, '');
+    if (!spaced[2]) return intPart;
+    return intPart + spaced[2].replace(',', '.');
+  }
+
+  const compact = s.replace(/ /g, '');
+  if (/^\d{1,3}(\.\d{3})+(,\d{1,2})?$/.test(compact)) {
+    const head = compact.split('.')[0];
+    if (head !== '0') {
+      if (compact.includes(',')) {
+        return compact.replace(/\./g, '').replace(',', '.');
+      }
+      return compact.replace(/\./g, '');
+    }
+  }
+  return compact;
+};
+
+/**
+ * Đọc số tiền từ câu trả lời model hoặc dòng biên lai.
+ * Ưu tiên nhóm nghìn (khoảng trắng / chấm / phẩy) trước số trần,
+ * để "20 000" không bị cắt thành 20 và không lấy số tài khoản dài hơn.
+ * @param {String} content
+ * @returns {Number|null}
+ */
+const parseExtractedMoneyText = (content) => {
+  if (content == null) return null;
+  const trimmed = String(content).trim();
+  if (!trimmed) return null;
+  if (/^(null|không tìm thấy|khong tim thay|none|n\/a)$/i.test(trimmed)) return null;
+
+  let text = trimmed;
+  const jsonMatch = trimmed.match(/\{[\s\S]*\}/);
+  if (jsonMatch) {
+    try {
+      const obj = JSON.parse(jsonMatch[0]);
+      if (obj && obj.amount != null && String(obj.amount).trim() !== '') {
+        text = String(obj.amount);
+      }
+    } catch (_) {
+      /* giữ nguyên text */
+    }
+  }
+
+  const normalizedSpaces = text.replace(UNICODE_MONEY_SPACES, ' ');
+  const tiers = [
+    /\d{1,3}(?: +\d{3})+(?:[.,]\d{1,2})?/,
+    /\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?/,
+    /\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?/,
+    /\d+(?:[.,]\d+)?/
+  ];
+  for (const re of tiers) {
+    const match = normalizedSpaces.match(re);
+    if (!match) continue;
+    const amount = parseSpecialNumber(normalizeExtractedMoneyToken(match[0]));
+    if (!Number.isNaN(amount)) return amount;
+  }
+  return null;
 };
 
 /**
@@ -801,7 +897,14 @@ const formatDateUS = (date) => {
  * @returns {String} - Chuỗi thời gian đã định dạng (ví dụ: 14:05:00)
  */
 const formatTimeString = (date) => {
-  return date.toLocaleTimeString('en-US', { timeZone: 'Asia/Phnom_Penh', hour12: false });
+  // Luôn HH:mm:ss 24h (không AM/PM), timezone sổ cái
+  return date.toLocaleTimeString('en-GB', {
+    timeZone: 'Asia/Phnom_Penh',
+    hour12: false,
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit'
+  });
 };
 
 const escapeHtml = (text) =>
@@ -812,14 +915,14 @@ const escapeHtml = (text) =>
     .replace(/"/g, '&quot;');
 
 /**
- * Telegram Date Formatting (HTML): tự theo local timezone của người xem.
- * format: r | w?[dD]?[tT]?  — ví dụ d (ngày ngắn), T (giờ dài HH:mm:ss)
+ * Telegram Date Formatting (HTML).
+ * format: r | w?[dD]?[tT]? — hoặc '' để hiện đúng fallback (ép 24h, tránh locale AM/PM).
  * @param {Date|string|number} date
  * @param {string} [format]
  * @param {string} [fallbackText]
  * @returns {string}
  */
-const formatTelegramDateTimeHtml = (date, format = 'T', fallbackText = '') => {
+const formatTelegramDateTimeHtml = (date, format = '', fallbackText = '') => {
   const d = date instanceof Date ? date : new Date(date);
   if (Number.isNaN(d.getTime())) {
     return escapeHtml(fallbackText || '');
@@ -876,7 +979,8 @@ const formatReportEntryLineHtml = (entry, markerHtml, idLabel, idPrefixed = fals
   let timeHtml = '';
 
   if (ts && !Number.isNaN(ts.getTime())) {
-    timeHtml = formatTelegramDateTimeHtml(ts, 'T', timeMatch ? timeMatch[1] : formatTimeString(ts));
+    // Không dùng format=T (client có thể hiện AM/PM); hiện fallback 24h cố định
+    timeHtml = formatTelegramDateTimeHtml(ts, '', formatTimeString(ts));
     rest = timeMatch ? details.slice(timeMatch[0].length) : details.replace(/^\S+\s*/, '');
   } else if (timeMatch) {
     timeHtml = `<code>${escapeHtml(timeMatch[1])}</code>`;
@@ -1073,18 +1177,208 @@ const formatWithdrawRateMessage = (jsonData, numberFormat = 'formatted') => {
   return output;
 };
 
+/**
+ * Parse token sau `+` cho mode amount*费率/汇率.
+ * - Không có `*`/`/` → rateMode=false, chỉ amount (đường cũ).
+ * - Có `*` và/hoặc `/` → rateMode=true.
+ * - Sau `*`: chữ `x` / thiếu → lấy 费率 `/d`; số literal (vd 12 hoặc 12%) = 费率 %, hệ số = 1-rate/100.
+ * - Sau `/`: chữ `y` / thiếu → lấy 汇率 `/d`; số = 汇率.
+ * Không dùng evaluateSpecialExpression (tránh y=亿).
+ *
+ * @returns {{ ok: boolean, rateMode?: boolean, amount?: number, xLiteral?: number|null, yLiteral?: number|null, xIsPlaceholder?: boolean, yIsPlaceholder?: boolean }}
+ */
+const parsePlusAmountRateExpr = (token) => {
+  // Cho phép +14000 *12 /14600 (có khoảng trắng quanh * /)
+  const raw = String(token || '').trim().replace(/\s*([*/])\s*/g, '$1');
+  if (!raw) return { ok: false };
+
+  const starIdx = raw.indexOf('*');
+  const slashIdx = raw.indexOf('/');
+  const rateMode = starIdx >= 0 || slashIdx >= 0;
+
+  if (!rateMode) {
+    const amount = parseSpecialNumber(raw);
+    if (Number.isNaN(amount)) return { ok: false };
+    return { ok: true, rateMode: false, amount };
+  }
+
+  let amountStr;
+  let xStr = null;
+  let yStr = null;
+
+  if (starIdx >= 0 && slashIdx > starIdx) {
+    amountStr = raw.slice(0, starIdx);
+    xStr = raw.slice(starIdx + 1, slashIdx);
+    yStr = raw.slice(slashIdx + 1);
+  } else if (starIdx >= 0 && slashIdx < 0) {
+    amountStr = raw.slice(0, starIdx);
+    xStr = raw.slice(starIdx + 1);
+  } else if (slashIdx >= 0 && (starIdx < 0 || starIdx > slashIdx)) {
+    // +10000/y hoặc +10000/14600 (không *)
+    amountStr = raw.slice(0, slashIdx);
+    yStr = raw.slice(slashIdx + 1);
+  } else {
+    return { ok: false };
+  }
+
+  const amount = parseSpecialNumber(amountStr);
+  if (Number.isNaN(amount)) return { ok: false };
+
+  let xLiteral = null;
+  let yLiteral = null;
+  let xIsPlaceholder = true;
+  let yIsPlaceholder = true;
+
+  if (xStr != null) {
+    const xs = xStr.trim();
+    if (!xs) return { ok: false };
+    if (/^x$/i.test(xs)) {
+      xIsPlaceholder = true;
+    } else {
+      // *12 hoặc *12% → 费率 12
+      const rateTok = xs.replace(/%$/u, '');
+      xLiteral = parseSpecialNumber(rateTok);
+      if (Number.isNaN(xLiteral)) return { ok: false };
+      xIsPlaceholder = false;
+    }
+  }
+
+  if (yStr != null) {
+    const ys = yStr.trim();
+    if (!ys) return { ok: false };
+    if (/^y$/i.test(ys)) {
+      yIsPlaceholder = true;
+    } else {
+      yLiteral = parseSpecialNumber(ys);
+      if (Number.isNaN(yLiteral)) return { ok: false };
+      yIsPlaceholder = false;
+    }
+  }
+
+  return {
+    ok: true,
+    rateMode: true,
+    amount,
+    xLiteral,
+    yLiteral,
+    xIsPlaceholder,
+    yIsPlaceholder
+  };
+};
+
+/**
+ * Resolve hệ số / 汇率 từ parsePlusAmountRateExpr + group `/d`.
+ * Literal sau * = 费率 % → hệ số x = 1 - rate/100 (vd *12 → 0.88).
+ * y mặc định = exchangeRate (chưa / 0 → 1).
+ */
+const resolvePlusXyDefaults = (parsed, group) => {
+  const groupRate =
+    group && group.rate != null && group.rate !== '' && Number.isFinite(Number(group.rate))
+      ? Number(group.rate)
+      : null;
+  const ex =
+    group && group.exchangeRate != null && Number(group.exchangeRate) !== 0
+      ? Number(group.exchangeRate)
+      : null;
+
+  const ratePercent = parsed.xIsPlaceholder
+    ? (groupRate != null ? groupRate : 0)
+    : Number(parsed.xLiteral);
+
+  const x = 1 - ratePercent / 100;
+  const y = parsed.yIsPlaceholder
+    ? (ex != null ? ex : 1)
+    : Number(parsed.yLiteral);
+
+  return {
+    x,
+    y,
+    ratePercent,
+    defaultX: groupRate != null ? 1 - groupRate / 100 : 1,
+    defaultY: ex != null ? ex : 1
+  };
+};
+
+/**
+ * Reply pic/bank: "1", "3*12", "1*x/y"
+ * digit 1(+) 2(%) 3(-); rateSuffix gắn sau số tiền khi +/−.
+ */
+const parsePicReplyAction = (text) => {
+  const raw = String(text || '').trim().replace(/\s*([*/])\s*/g, '$1');
+  const m = raw.match(/^([123])(.*)$/);
+  if (!m) return { ok: false };
+  const digit = m[1];
+  const suffix = (m[2] || '').trim();
+  if (!suffix) return { ok: true, digit, rateSuffix: '' };
+  if (!suffix.startsWith('*') && !suffix.startsWith('/')) return { ok: false };
+  const probe = parsePlusAmountRateExpr(`1${suffix}`);
+  if (!probe.ok || !probe.rateMode) return { ok: false };
+  return { ok: true, digit, rateSuffix: suffix };
+};
+
+const buildPicCommandText = (digit, amount, rateSuffix = '') => {
+  const cmd = digit === '1' ? '+' : digit === '2' ? '%' : '-';
+  if (digit === '2' || !rateSuffix) return `${cmd}${amount}`;
+  return `${cmd}${amount}${rateSuffix}`;
+};
+
+/**
+ * Resolve hệ số / 汇率 cho lệnh `-` (出款) từ `/d2`.
+ * Literal sau * = 出款费率 % → hệ số x = 1 + rate/100 (vd *12 → 1.12).
+ * y mặc định = withdrawExchangeRate (chưa → 1).
+ */
+const resolveMinusXyDefaults = (parsed, group) => {
+  const hasD2 =
+    group &&
+    group.withdrawRate != null &&
+    group.withdrawExchangeRate != null &&
+    Number(group.withdrawExchangeRate) !== 0;
+
+  const groupRate = hasD2
+    ? Number(group.withdrawRate)
+    : null;
+  const ex = hasD2 ? Number(group.withdrawExchangeRate) : null;
+
+  const ratePercent = parsed.xIsPlaceholder
+    ? (groupRate != null ? groupRate : 0)
+    : Number(parsed.xLiteral);
+
+  const x = 1 + ratePercent / 100;
+  const y = parsed.yIsPlaceholder
+    ? (ex != null ? ex : 1)
+    : Number(parsed.yLiteral);
+
+  return {
+    x,
+    y,
+    ratePercent,
+    hasD2: !!hasD2,
+    defaultX: groupRate != null ? 1 + groupRate / 100 : 1,
+    defaultY: ex != null ? ex : 1
+  };
+};
+
 module.exports = {
   formatSmart,
   formatNumberWithCommas,
   formatRateValue,
   formatRateFactor,
   isNeutralRateFactor,
+  isNeutralExchangeRate,
+  formatDepositRateSuffix,
   isMathExpression,
   isSingleNumber,
   isValidNumber,
   normalizeNumberFormat,
+  normalizeExtractedMoneyToken,
+  parseExtractedMoneyText,
   parseSpecialNumber,
   evaluateSpecialExpression,
+  parsePlusAmountRateExpr,
+  resolvePlusXyDefaults,
+  resolveMinusXyDefaults,
+  parsePicReplyAction,
+  buildPicCommandText,
   isTrc20Address,
   formatTelegramMessage,
   formatWithdrawRateMessage,

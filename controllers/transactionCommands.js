@@ -2,10 +2,11 @@ const Group = require('../models/Group');
 const Transaction = require('../models/Transaction');
 const Card = require('../models/Card');
 const Config = require('../models/Config');
-const { formatSmart, formatRateValue, formatRateFactor, isNeutralRateFactor, formatTelegramMessage, formatWithdrawRateMessage, formatSenderForReportMarkdown, isSingleNumber, isValidNumber, parseSpecialNumber, evaluateSpecialExpression, formatDateUS, formatTimeString, getUserNumberFormat, getGroupNumberFormat } = require('../utils/formatter');
+const { formatSmart, formatRateValue, formatRateFactor, formatDepositRateSuffix, formatTelegramMessage, formatWithdrawRateMessage, formatSenderForReportMarkdown, isSingleNumber, isValidNumber, parseSpecialNumber, evaluateSpecialExpression, parsePlusAmountRateExpr, resolvePlusXyDefaults, resolveMinusXyDefaults, formatDateUS, formatTimeString, getUserNumberFormat, getGroupNumberFormat } = require('../utils/formatter');
 const { getDepositHistory, getPaymentHistory, getCardSummary } = require('./groupCommands');
 const { getButtonsStatus, getInlineKeyboard } = require('./userCommands');
-const { sendLongMarkdownMessage } = require('../utils/telegramChunks');
+const { sendReportWithReveal } = require('../utils/reportStream');
+const { sendPrivateNotice } = require('../utils/ephemeralBotMessages');
 
 /** Sau khi +/-/下发 thành công: xóa tin reply "1"/"2"/"3" (pic / bank). */
 const maybeDeleteReplyTriggerMessage = async (bot, chatId, msg) => {
@@ -49,28 +50,20 @@ const handlePlusCommand = async (bot, msg) => {
       return;
     }
     
-    // Xử lý các tham số
-    const inputParts = parts[1].trim().split(' ');
+    // Xử lý các tham số (+14000 *12 /y CARD … — gộp khoảng trắng quanh */ trước khi tách)
+    const normalizedPlus = parts[1].trim().replace(/\s*([*/])\s*/g, '$1');
+    const inputParts = normalizedPlus.split(/\s+/);
     const expr = inputParts[0];
     const cardCode = inputParts.length > 1 ? inputParts[1].toUpperCase() : '';
     const cardLimit = inputParts.length > 2 ? parseSpecialNumber(inputParts[2]) : 0;
-    
-    // Tính toán số tiền
-    let amountVND;
-    if (isValidNumber(expr)) {
-      amountVND = parseSpecialNumber(expr);
-    } else {
-      try {
-        amountVND = evaluateSpecialExpression(expr);
-        if (isNaN(amountVND)) {
-          amountVND = eval(expr); // fallback cho biểu thức không có số đặc biệt
-        }
-      } catch(err) {
-        bot.sendMessage(chatId, "");
-        return;
-      }
+
+    // amount*费率/汇率 (mode mới) hoặc amount thuần — *12 = 费率 12%
+    const parsedPlus = parsePlusAmountRateExpr(expr);
+    if (!parsedPlus.ok) {
+      bot.sendMessage(chatId, "指令无效。格式为：+数字 或 +数字*费率/汇率 或 +数字 [卡号] [额度]");
+      return;
     }
-    
+    const amountVND = parsedPlus.amount;
     if (isNaN(amountVND)) {
       bot.sendMessage(chatId, "");
       return;
@@ -79,12 +72,12 @@ const handlePlusCommand = async (bot, msg) => {
     // Tìm hoặc tạo group
     let group = await Group.findOne({ chatId: chatId.toString() });
     if (!group) {
-      bot.sendMessage(chatId, "请设置汇率，费率");
+      await sendPrivateNotice(bot, { chatId, userId: msg.from && msg.from.id, text: "请设置汇率，费率（用 /d 费率/汇率）" });
       return;
     }
-    // Kiểm tra tỷ giá
-    if (!group.exchangeRate) {
-      bot.sendMessage(chatId, "请设置汇率，费率");
+    // Đường cũ (+số thuần): vẫn cần exchangeRate. Mode *x/y: y mặc định = 1 nếu chưa /d
+    if (!parsedPlus.rateMode && !group.exchangeRate) {
+      await sendPrivateNotice(bot, { chatId, userId: msg.from && msg.from.id, text: "请设置汇率，费率（用 /d 费率/汇率）" });
       return;
     }
     // Lấy đơn vị tiền tệ
@@ -137,7 +130,7 @@ const handlePlusCommand = async (bot, msg) => {
       const showButtons = await getButtonsStatus(chatId);
       const keyboard = showButtons ? await getInlineKeyboard(chatId) : null;
       
-      await sendLongMarkdownMessage(bot, chatId, response, {
+      await sendReportWithReveal(bot, chatId, response, {
         parse_mode: 'HTML',
         reply_markup: keyboard,
         ...replyToSourceBillOpts(msg)
@@ -147,13 +140,31 @@ const handlePlusCommand = async (bot, msg) => {
     }
    
     
-    // Tính toán giá trị USDT
-    const xValue = group.rate;
-    const yValue = group.exchangeRate;
-    const newUSDT = (amountVND / yValue) * (1 - xValue / 100);
-    
-    // Tính toán phần (1-(费率/100)) — giữ tới 3 chữ số thập phân nếu cần
-    const rateFactor = formatRateFactor(1 - xValue / 100);
+    // Tính USDT: mode *费率/汇率 → amount*(1-rate%/100)/y; +số thuần → (amount/y)*(1-rate/100)
+    let xValue;
+    let yValue;
+    let rateFactor;
+    let newUSDT;
+    let storedRate;
+
+    if (parsedPlus.rateMode) {
+      const resolved = resolvePlusXyDefaults(parsedPlus, group);
+      xValue = resolved.x; // hệ số 1 - rate%/100
+      yValue = resolved.y;
+      if (!Number.isFinite(xValue) || !Number.isFinite(yValue) || yValue === 0) {
+        bot.sendMessage(chatId, "输入的数值无效，请检查后重试。");
+        return;
+      }
+      newUSDT = (amountVND * xValue) / yValue;
+      rateFactor = formatRateFactor(xValue);
+      storedRate = resolved.ratePercent;
+    } else {
+      xValue = group.rate;
+      yValue = group.exchangeRate;
+      newUSDT = (amountVND / yValue) * (1 - xValue / 100);
+      rateFactor = formatRateFactor(1 - xValue / 100);
+      storedRate = xValue;
+    }
     
     // Cập nhật group
     group.totalVND += amountVND;
@@ -173,13 +184,13 @@ const handlePlusCommand = async (bot, msg) => {
     // Lấy format của người dùng cho hiển thị details
     const userFormat = await getGroupNumberFormat(chatId);
     
-    // Tạo chi tiết giao dịch
+    // Tạo chi tiết giao dịch (*1 và /1 không hiện)
     let details;
-    const rateDisplay = isNeutralRateFactor(rateFactor) ? '/' : `\\*${rateFactor}/`;
+    const rateSuffix = formatDepositRateSuffix(rateFactor, yValue);
     if (cardCode) {
-      details = `\`${formatTimeString(new Date())}\` *${formatSmart(amountVND, userFormat)}*${rateDisplay}${yValue} = ${formatSmart(newUSDT, userFormat)} (${cardCode}) ${senderMd}`;
+      details = `\`${formatTimeString(new Date())}\` *${formatSmart(amountVND, userFormat)}*${rateSuffix} = ${formatSmart(newUSDT, userFormat)} (${cardCode}) ${senderMd}`;
     } else {
-      details = `\`${formatTimeString(new Date())}\` *${formatSmart(amountVND, userFormat)}*${rateDisplay}${yValue} = ${formatSmart(newUSDT, userFormat)} ${senderMd}`;
+      details = `\`${formatTimeString(new Date())}\` *${formatSmart(amountVND, userFormat)}*${rateSuffix} = ${formatSmart(newUSDT, userFormat)} ${senderMd}`;
     }
     
     // Lưu giao dịch mới
@@ -195,7 +206,7 @@ const handlePlusCommand = async (bot, msg) => {
       senderUsername: senderUsername || '',
       cardCode,
       limit: cardLimit,
-      rate: xValue,
+      rate: storedRate,
       exchangeRate: yValue,
       timestamp: new Date(),
       messageId
@@ -226,11 +237,16 @@ const handlePlusCommand = async (bot, msg) => {
       await card.save();
     }
     
-    // Tính toán giá trị ví dụ
+    // Header báo cáo vẫn theo /d nhóm; example dùng hệ số đã resolve
     let exampleValue = null;
     if (Math.abs(amountVND) < 1) {
-      exampleValue = (100000 / yValue) * (1 - xValue / 100);
+      exampleValue = parsedPlus.rateMode
+        ? (100000 * xValue) / yValue
+        : (100000 / yValue) * (1 - xValue / 100);
     }
+
+    const headerRate = group.rate != null ? group.rate : 0;
+    const headerExchange = group.exchangeRate ? group.exchangeRate : yValue;
     
     // Lấy thông tin giao dịch gần đây
     const todayDate = new Date();
@@ -243,8 +259,8 @@ const handlePlusCommand = async (bot, msg) => {
       date: formatDateUS(todayDate),
       depositData,
       paymentData,
-      rate: formatRateValue(xValue) + "%",
-      exchangeRate: formatRateValue(yValue),
+      rate: formatRateValue(headerRate) + "%",
+      exchangeRate: formatRateValue(headerExchange),
       totalAmount: formatSmart(group.totalVND),
       totalUSDT: formatSmart(group.totalUSDT),
       totalDepositUSDT: formatSmart(group.totalDepositUSDT || 0),
@@ -278,7 +294,7 @@ const handlePlusCommand = async (bot, msg) => {
     const showButtons = await getButtonsStatus(chatId);
     const keyboard = showButtons ? await getInlineKeyboard(chatId) : null;
     
-    await sendLongMarkdownMessage(bot, chatId, response, {
+    await sendReportWithReveal(bot, chatId, response, {
       parse_mode: 'HTML',
       reply_markup: keyboard,
       ...replyToSourceBillOpts(msg)
@@ -307,31 +323,23 @@ const handleMinusCommand = async (bot, msg) => {
     // Phân tích tin nhắn
     const parts = messageText.split('-');
     if (parts.length !== 2) {
-      bot.sendMessage(chatId, "指令无效。格式为：-数字 或 -数字 [卡号]");
+      bot.sendMessage(chatId, "指令无效。格式为：-数字 或 -数字*费率/汇率 或 -数字 [卡号]");
       return;
     }
     
-    // Xử lý các tham số
-    const inputParts = parts[1].trim().split(' ');
+    // Xử lý các tham số (-14000 *12 /y — gộp khoảng trắng quanh */)
+    const normalizedMinus = parts[1].trim().replace(/\s*([*/])\s*/g, '$1');
+    const inputParts = normalizedMinus.split(/\s+/);
     const expr = inputParts[0];
     const cardCode = inputParts.length > 1 ? inputParts[1].toUpperCase() : '';
-    
-    // Tính toán số tiền
-    let amountVND;
-    if (isValidNumber(expr)) {
-      amountVND = parseSpecialNumber(expr);
-    } else {
-      try {
-        amountVND = evaluateSpecialExpression(expr);
-        if (isNaN(amountVND)) {
-          amountVND = eval(expr); // fallback cho biểu thức không có số đặc biệt
-        }
-      } catch(err) {
-        bot.sendMessage(chatId, "");
-        return;
-      }
+
+    // amount*出款费率/汇率 (liên quan /d2) hoặc amount thuần
+    const parsedMinus = parsePlusAmountRateExpr(expr);
+    if (!parsedMinus.ok) {
+      bot.sendMessage(chatId, "指令无效。格式为：-数字 或 -数字*费率/汇率 或 -数字 [卡号]");
+      return;
     }
-    
+    const amountVND = parsedMinus.amount;
     if (isNaN(amountVND)) {
       bot.sendMessage(chatId, "");
       return;
@@ -341,33 +349,48 @@ const handleMinusCommand = async (bot, msg) => {
     // Tìm hoặc tạo group
     let group = await Group.findOne({ chatId: chatId.toString() });
     if (!group) {
-      bot.sendMessage(chatId, "请设置汇率，费率");
+      await sendPrivateNotice(bot, { chatId, userId: msg.from && msg.from.id, text: "请设置汇率，费率（用 /d 费率/汇率）" });
       return;
     }
     
-    // Kiểm tra tỷ giá
-    if (!group.exchangeRate) {
-      bot.sendMessage(chatId, "请设置汇率，费率");
+    // Đường cũ (-số thuần): cần exchangeRate. Mode *费率/汇率: y mặc định từ /d2 hoặc 1
+    if (!parsedMinus.rateMode && !group.exchangeRate) {
+      await sendPrivateNotice(bot, { chatId, userId: msg.from && msg.from.id, text: "请设置汇率，费率（用 /d 费率/汇率）" });
       return;
     }
     
-    // Tính toán giá trị USDT - sử dụng 出款费率 và 出款汇率 nếu có
-    let xValue, yValue, minusUSDT, rateFactor;
+    // Tính USDT: mode *N/y → amount*(1+N%/100)/y (/d2); không * / → d2 nếu có, không thì /d
+    let xValue, yValue, minusUSDT, rateFactor, storedRate;
     let useWithdrawRate = false;
     
-    if (group.withdrawRate !== null && group.withdrawExchangeRate !== null) {
-      // Sử dụng 出款费率 và 出款汇率
+    if (parsedMinus.rateMode) {
+      const resolved = resolveMinusXyDefaults(parsedMinus, group);
+      xValue = resolved.ratePercent;
+      yValue = resolved.y;
+      const factor = resolved.x; // 1 + rate%/100
+      if (!Number.isFinite(factor) || !Number.isFinite(yValue) || yValue === 0) {
+        bot.sendMessage(chatId, "输入的数值无效，请检查后重试。");
+        return;
+      }
+      minusUSDT = (amountVND * factor) / yValue;
+      rateFactor = formatRateFactor(factor);
+      storedRate = resolved.ratePercent;
+      useWithdrawRate = true;
+    } else if (group.withdrawRate !== null && group.withdrawExchangeRate !== null) {
+      // Sử dụng 出款费率 và 出款汇率 (/d2)
       xValue = group.withdrawRate;
       yValue = group.withdrawExchangeRate;
       minusUSDT = (amountVND / yValue) * (1 + xValue / 100);
       rateFactor = formatRateFactor(1 + xValue / 100);
+      storedRate = xValue;
       useWithdrawRate = true;
     } else {
-      // Sử dụng 费率 và 汇率 cũ
+      // Sử dụng 费率 và 汇率 cũ (/d)
       xValue = group.rate;
       yValue = group.exchangeRate;
       minusUSDT = (amountVND / yValue) * (1 - xValue / 100);
       rateFactor = formatRateFactor(1 - xValue / 100);
+      storedRate = xValue;
     }
     
     // Cập nhật group
@@ -396,14 +419,13 @@ const handleMinusCommand = async (bot, msg) => {
     // Lấy format của người dùng cho hiển thị details
     const userFormat = await getGroupNumberFormat(chatId);
     
-    // Tạo chi tiết giao dịch
+    // Tạo chi tiết giao dịch (*1 và /1 không hiện)
     let details;
-    const operator = useWithdrawRate ? '+' : '-';
-    const rateDisplay = isNeutralRateFactor(rateFactor) ? '/' : `\\*${rateFactor}/`;
+    const rateSuffix = formatDepositRateSuffix(rateFactor, yValue);
     if (cardCode) {
-      details = `\`${formatTimeString(new Date())}\` -*${formatSmart(amountVND, userFormat)}*${rateDisplay}${yValue} = ${formatSmart(minusUSDT, userFormat)} (${cardCode}) ${senderMd}`;
+      details = `\`${formatTimeString(new Date())}\` -*${formatSmart(amountVND, userFormat)}*${rateSuffix} = ${formatSmart(minusUSDT, userFormat)} (${cardCode}) ${senderMd}`;
     } else {
-      details = `\`${formatTimeString(new Date())}\` -*${formatSmart(amountVND, userFormat)}*${rateDisplay}${yValue} = ${formatSmart(minusUSDT, userFormat)} ${senderMd}`;
+      details = `\`${formatTimeString(new Date())}\` -*${formatSmart(amountVND, userFormat)}*${rateSuffix} = ${formatSmart(minusUSDT, userFormat)} ${senderMd}`;
     }
     // Lưu giao dịch mới
     const transaction = new Transaction({
@@ -417,7 +439,7 @@ const handleMinusCommand = async (bot, msg) => {
       senderId: senderTgId != null ? String(senderTgId) : null,
       senderUsername: senderUsername || '',
       cardCode,
-      rate: xValue,
+      rate: storedRate,
       exchangeRate: yValue,
       timestamp: new Date(),
       messageId
@@ -446,13 +468,13 @@ const handleMinusCommand = async (bot, msg) => {
       }
     }
     
-    // Tính toán giá trị ví dụ
+    // Ví dụ / header: dùng hệ số đã resolve; header nhóm vẫn theo /d /d2
     let exampleValue = null;
     if (Math.abs(amountVND) < 1) {
       if (useWithdrawRate) {
-        exampleValue = (100000 / yValue) * (1 + xValue / 100);
+        exampleValue = (100000 / yValue) * (1 + storedRate / 100);
       } else {
-        exampleValue = (100000 / yValue) * (1 - xValue / 100);
+        exampleValue = (100000 / yValue) * (1 - storedRate / 100);
       }
     }
     
@@ -479,14 +501,16 @@ const handleMinusCommand = async (bot, msg) => {
       cards: cardSummary
     };
     
-    // Thêm thông tin rate phù hợp
+    // Thêm thông tin rate phù hợp (header theo /d /d2 nhóm)
     if (useWithdrawRate) {
       responseData.rate = (group.rate !== null && group.rate !== undefined) ? formatRateValue(group.rate) + "%" : "未设置";
       responseData.exchangeRate = (group.exchangeRate !== null && group.exchangeRate !== undefined) ? formatRateValue(group.exchangeRate) : "未设置";
-      responseData.withdrawRate = formatRateValue(xValue) + "%";
-      responseData.withdrawExchangeRate = formatRateValue(yValue);
+      const headerWr = group.withdrawRate != null ? group.withdrawRate : storedRate;
+      const headerWy = group.withdrawExchangeRate != null ? group.withdrawExchangeRate : yValue;
+      responseData.withdrawRate = formatRateValue(headerWr) + "%";
+      responseData.withdrawExchangeRate = formatRateValue(headerWy);
     } else {
-      responseData.rate = formatRateValue(xValue) + "%";
+      responseData.rate = formatRateValue(storedRate) + "%";
       responseData.exchangeRate = formatRateValue(yValue);
     }
     
@@ -508,7 +532,7 @@ const handleMinusCommand = async (bot, msg) => {
     const showButtons = await getButtonsStatus(chatId);
     const keyboard = showButtons ? await getInlineKeyboard(chatId) : null;
     
-    await sendLongMarkdownMessage(bot, chatId, response, {
+    await sendReportWithReveal(bot, chatId, response, {
       parse_mode: 'HTML',
       reply_markup: keyboard,
       ...replyToSourceBillOpts(msg)
@@ -585,13 +609,13 @@ const handlePercentCommand = async (bot, msg) => {
     // Tìm hoặc tạo group
     let group = await Group.findOne({ chatId: chatId.toString() });
     if (!group) {
-      bot.sendMessage(chatId, "请设置汇率，费率");
+      await sendPrivateNotice(bot, { chatId, userId: msg.from && msg.from.id, text: "请设置汇率，费率（用 /d 费率/汇率）" });
       return;
     }
     
     // Kiểm tra tỷ giá
     if (!group.exchangeRate) {
-      bot.sendMessage(chatId, "请设置汇率，费率");
+      await sendPrivateNotice(bot, { chatId, userId: msg.from && msg.from.id, text: "请设置汇率，费率（用 /d 费率/汇率）" });
       return;
     }
     
@@ -707,7 +731,7 @@ const handlePercentCommand = async (bot, msg) => {
     const showButtons = await getButtonsStatus(chatId);
     const keyboard = showButtons ? await getInlineKeyboard(chatId) : null;
     
-    await sendLongMarkdownMessage(bot, chatId, response, {
+    await sendReportWithReveal(bot, chatId, response, {
       parse_mode: 'HTML',
       reply_markup: keyboard,
       ...replyToSourceBillOpts(msg)
@@ -988,7 +1012,7 @@ const handleSkipCommand = async (bot, msg) => {
       reply_markup: keyboard
     });
     
-    await sendLongMarkdownMessage(bot, chatId, response, {
+    await sendReportWithReveal(bot, chatId, response, {
       parse_mode: 'HTML',
       reply_markup: keyboard
     });

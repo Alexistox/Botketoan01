@@ -18,7 +18,10 @@ const Card = require('../models/Card');
 const User = require('../models/User');
 const Config = require('../models/Config');
 const MessageLog = require('../models/MessageLog');
-const { deleteRegisteredEphemeralErrors } = require('../utils/ephemeralBotMessages');
+const {
+  deleteRegisteredEphemeralErrors,
+  notifyNoOperator
+} = require('../utils/ephemeralBotMessages');
 
 const {
   handleCalculateUsdtCommand,
@@ -48,7 +51,8 @@ const {
 } = require('./imageCommands');
 
 const {
-  handleReport1Command
+  handleReportWebCommand,
+  handleReportHCommand
 } = require('./reportCommands');
 
 const {
@@ -68,8 +72,88 @@ const {
   handleBroadcastCmlist,
   handleBroadcastSend,
   handleBroadcastDm,
-  handleBroadcastDg
+  handleBroadcastDg,
+  handleBroadcastCs,
+  handleBroadcastCslist,
+  handleBroadcastDs
 } = require('./broadcastCommands');
+
+
+const {
+  isPhiThangCommand,
+  handlePhiThangCommand,
+  isXufeiCommand,
+  handleXufeiCommand,
+  isServerFeeActive,
+  buildOpenPaymentMessage
+} = require('../services/serverFeeService');
+
+const replyServerFeeLocked = async (bot, chatId) => {
+  try {
+    const payment = await buildOpenPaymentMessage('expired');
+    await bot.sendMessage(chatId, payment.text, payment.html ? { parse_mode: 'HTML' } : {});
+  } catch (error) {
+    console.error('replyServerFeeLocked error:', error.message);
+    await bot.sendMessage(chatId, '服务器费用已到期，记账已暂停。');
+  }
+};
+
+const isServerFeeExemptMessage = (text) => {
+  const normalized = (text || '').trim();
+  if (!normalized) return true;
+  if (normalized === '开始') return true;
+  const first = normalized.split(/\s+/)[0].split('@')[0].toLowerCase();
+  return [
+    '/help',
+    '/help2',
+    '/start',
+    '/off',
+    '/st',
+    '/z0',
+    '/z1',
+    '/z2',
+    '/t',
+    '/v',
+    '/phithang',
+    '/xufei',
+    'xufei'
+  ].includes(first);
+};
+
+const looksLikeLedgerOrBotCommand = (text) => {
+  const normalized = (text || '').trim();
+  if (!normalized) return false;
+  if (
+    normalized.startsWith('/') ||
+    normalized.startsWith('+') ||
+    normalized.startsWith('-') ||
+    normalized.startsWith('%')
+  ) {
+    return true;
+  }
+  if (
+    [
+      '上课',
+      '结束',
+      'Start',
+      '开始新账单',
+      'u来u来'
+    ].includes(normalized)
+  ) {
+    return true;
+  }
+  if (
+    normalized.startsWith('设置') ||
+    normalized.startsWith('删除') ||
+    normalized.startsWith('下发') ||
+    normalized.startsWith('加操作') ||
+    normalized.startsWith('撤销')
+  ) {
+    return true;
+  }
+  return isMathExpression(normalized) || isSingleNumber(normalized);
+};
+
 
 // Hàm xử lý tin nhắn chính
 const handleMessage = async (bot, msg, cache) => {
@@ -92,6 +176,26 @@ const handleMessage = async (bot, msg, cache) => {
     const timestamp = new Date();
     // Hỗ trợ caption như văn bản lệnh (ảnh + chú thích)
     const messageText = msg.text || msg.caption || '';
+
+    // /phithang on|off và xufei — owner, chat riêng
+    if (isPhiThangCommand(messageText)) {
+      await handlePhiThangCommand(bot, msg);
+      return;
+    }
+    if (isXufeiCommand(messageText)) {
+      await handleXufeiCommand(bot, msg);
+      return;
+    }
+
+    // Khi phí máy chủ hết hạn: khóa sổ (chặn lệnh kế toán), vẫn cho help/giá/đổi tiền
+    if (
+      looksLikeLedgerOrBotCommand(messageText) &&
+      !isServerFeeExemptMessage(messageText) &&
+      !(await isServerFeeActive())
+    ) {
+      await replyServerFeeLocked(bot, chatId);
+      return;
+    }
     
     // Kiểm tra và cập nhật thông tin user nếu có thay đổi
     const userChangeResult = await userTracker.checkAndUpdateUser(bot, msg);
@@ -131,7 +235,7 @@ const handleMessage = async (bot, msg, cache) => {
           const modifiedMsg = { ...msg, text: msg.caption };
           await handlePlusCommand(bot, modifiedMsg);
         } else {
-          bot.sendMessage(chatId, " ");
+          await notifyNoOperator(bot, chatId, userId);
         }
         return;
       }
@@ -149,23 +253,28 @@ const handleMessage = async (bot, msg, cache) => {
       if (await isUserOperator(userId, chatId)) {
         await handleBankNotificationReply(bot, msg);
       } else {
-        bot.sendMessage(chatId, " ");
+        await notifyNoOperator(bot, chatId, userId);
       }
       return;
     }
     
-    // Xử lý pic mode replies: 1, 2, 3
-    if (msg.reply_to_message && (msg.reply_to_message.photo || msg.reply_to_message.text) && 
-        msg.text && (msg.text === '1' || msg.text === '2' || msg.text === '3')) {
-      // Kiểm tra xem pic mode có được bật không
-      if (await isPicModeEnabled(chatId)) {
-        // Kiểm tra quyền Operator
-        if (await isUserOperator(userId, chatId)) {
-          await handlePicModeReply(bot, msg, msg.text);
-        } else {
-          bot.sendMessage(chatId, " ");
+    // Pic mode replies: 1, 3*12, 1*x/y …
+    {
+      const { parsePicReplyAction } = require('../utils/formatter');
+      const picReply = msg.text ? parsePicReplyAction(msg.text) : { ok: false };
+      if (
+        msg.reply_to_message &&
+        (msg.reply_to_message.photo || msg.reply_to_message.text) &&
+        picReply.ok
+      ) {
+        if (await isPicModeEnabled(chatId)) {
+          if (await isUserOperator(userId, chatId)) {
+            await handlePicModeReply(bot, msg, msg.text);
+          } else {
+            await notifyNoOperator(bot, chatId, userId);
+          }
+          return;
         }
-        return;
       }
     }
     
@@ -175,7 +284,7 @@ const handleMessage = async (bot, msg, cache) => {
       if (await isUserOperator(userId, chatId)) {
         await handleBroadcastCm(bot, msg);
       } else {
-        bot.sendMessage(chatId, " ");
+        await notifyNoOperator(bot, chatId, userId);
       }
       return;
     }
@@ -191,7 +300,7 @@ const handleMessage = async (bot, msg, cache) => {
         const modifiedMsg = { ...msg, text: msg.caption.trim() };
         await handleSetUsdtAddressCommand(bot, modifiedMsg);
       } else {
-        bot.sendMessage(chatId, " ");
+        await notifyNoOperator(bot, chatId, userId);
       }
       return;
     }
@@ -206,17 +315,17 @@ const handleMessage = async (bot, msg, cache) => {
     
     // Xử lý các lệnh tiếng Trung
     if (messageText === '上课' || messageText === 'Start' || messageText === '开始新账单') {
-      // Kiểm tra quyền Operator
+      // Kiểm tra quyền Operator — clear ngay như cũ
       if (await isUserOperator(userId, chatId)) {
         await handleClearCommand(bot, msg);
       } else {
-        bot.sendMessage(chatId, " ");
+        await notifyNoOperator(bot, chatId, userId);
       }
       return;
     }
     
     if (messageText === '结束') {
-      // Xử lý "结束" giống như "/report"
+      // Báo cáo Telegram phiên hiện tại (sau 上课); web dashboard dùng /report
       await handleReportCommand(bot, chatId, firstName, userId);
       return;
     }
@@ -226,7 +335,7 @@ const handleMessage = async (bot, msg, cache) => {
       if (await isUserOperator(userId, chatId)) {
         await handleRateCommand(bot, msg);
       } else {
-        bot.sendMessage(chatId, " ");
+        await notifyNoOperator(bot, chatId, userId);
       }
       return;
     }
@@ -236,7 +345,7 @@ const handleMessage = async (bot, msg, cache) => {
       if (await isUserOperator(userId, chatId)) {
         await handleExchangeRateCommand(bot, msg);
       } else {
-        bot.sendMessage(chatId, " ");
+        await notifyNoOperator(bot, chatId, userId);
       }
       return;
     }
@@ -246,7 +355,7 @@ const handleMessage = async (bot, msg, cache) => {
       if (await isUserOperator(userId, chatId)) {
         await handlePercentCommand(bot, msg);
       } else {
-        bot.sendMessage(chatId, " ");
+        await notifyNoOperator(bot, chatId, userId);
       }
       return;
     }
@@ -267,7 +376,47 @@ const handleMessage = async (bot, msg, cache) => {
         }
         await handleDualRateCommand(bot, modifiedMsg);
       } else {
-        bot.sendMessage(chatId, " ");
+        await notifyNoOperator(bot, chatId, userId);
+      }
+      return;
+    }
+
+    // Lệnh 出款 — alias /d2 (出款费率/汇率); thiếu y → mặc định 1
+    if (messageText === '出款' ||
+        messageText.startsWith('出款 ') ||
+        messageText.startsWith('出款/') ||
+        messageText.startsWith('出款:') ||
+        messageText.startsWith('出款：')) {
+      if (await isUserOperator(userId, chatId)) {
+        let rest = messageText.slice(2);
+        if (rest.startsWith(':') || rest.startsWith('：') || rest.startsWith('/')) {
+          rest = rest.slice(1);
+        }
+        rest = rest.trim();
+        const modifiedMsg = { ...msg, text: rest ? `/d2 ${rest}` : '/d2' };
+        await handleWithdrawRateCommand(bot, modifiedMsg);
+      } else {
+        await notifyNoOperator(bot, chatId, userId);
+      }
+      return;
+    }
+
+    // Lệnh 定时 — alias /cs (lịch gửi cố định)
+    if (messageText === '定时' ||
+        messageText.startsWith('定时 ') ||
+        messageText.startsWith('定时/') ||
+        messageText.startsWith('定时:') ||
+        messageText.startsWith('定时：')) {
+      if (await isUserOperator(userId, chatId)) {
+        let rest = messageText.slice(2);
+        if (rest.startsWith(':') || rest.startsWith('：') || rest.startsWith('/')) {
+          rest = rest.slice(1);
+        }
+        rest = rest.trim();
+        const modifiedMsg = { ...msg, text: rest ? `/cs ${rest}` : '/cs' };
+        await handleBroadcastCs(bot, modifiedMsg);
+      } else {
+        await notifyNoOperator(bot, chatId, userId);
       }
       return;
     }
@@ -286,7 +435,7 @@ const handleMessage = async (bot, msg, cache) => {
         }
         await handleSkipCommand(bot, modifiedMsg);
       } else {
-        bot.sendMessage(chatId, " ");
+        await notifyNoOperator(bot, chatId, userId);
       }
       return;
     }
@@ -302,7 +451,7 @@ const handleMessage = async (bot, msg, cache) => {
         modifiedMsg.text = '/op ' + messageText.substring(prefixLength).trim();
         await handleAddOperatorInGroupCommand(bot, modifiedMsg);
       } else {
-        bot.sendMessage(chatId, " ");
+        await notifyNoOperator(bot, chatId, userId);
       }
       return;
     }
@@ -318,7 +467,7 @@ const handleMessage = async (bot, msg, cache) => {
         modifiedMsg.text = '/removeop ' + messageText.substring(prefixLength).trim();
         await handleRemoveOperatorInGroupCommand(bot, modifiedMsg);
       } else {
-        bot.sendMessage(chatId, " ");
+        await notifyNoOperator(bot, chatId, userId);
       }
       return;
     }
@@ -350,7 +499,7 @@ const handleMessage = async (bot, msg, cache) => {
         modifiedMsg.text = '/usdt ' + messageText.substring(prefixLength).trim();
         await handleSetUsdtAddressCommand(bot, modifiedMsg);
       } else {
-        bot.sendMessage(chatId, " ");
+        await notifyNoOperator(bot, chatId, userId);
       }
       return;
     }
@@ -361,7 +510,7 @@ const handleMessage = async (bot, msg, cache) => {
         modifiedMsg.text = '/usdtxn ' + messageText.substring(prefixLength).trim();
         await handleUsdtConfirmCommand(bot, modifiedMsg);
       } else {
-        bot.sendMessage(chatId, " ");
+        await notifyNoOperator(bot, chatId, userId);
       }
       return;
     }
@@ -372,7 +521,7 @@ const handleMessage = async (bot, msg, cache) => {
         modifiedMsg.text = '/usdtxxn ' + messageText.substring(prefixLength).trim();
         await handleUsdtRemoveConfirmCommand(bot, modifiedMsg);
       } else {
-        bot.sendMessage(chatId, " ");
+        await notifyNoOperator(bot, chatId, userId);
       }
       return;
     }
@@ -383,7 +532,7 @@ const handleMessage = async (bot, msg, cache) => {
         modifiedMsg.text = '/usdtxxn ' + messageText.substring(prefixLength).trim();
         await handleUsdtRemoveConfirmCommand(bot, modifiedMsg);
       } else {
-        bot.sendMessage(chatId, " ");
+        await notifyNoOperator(bot, chatId, userId);
       }
       return;
     }
@@ -395,7 +544,7 @@ const handleMessage = async (bot, msg, cache) => {
       if (await isUserAdmin(userId)) {
         await handleRemoveUsdtCommand(bot, msg);
       } else {
-        bot.sendMessage(chatId, " ");
+        await notifyNoOperator(bot, chatId, userId);
       }
       return;
     }
@@ -409,7 +558,7 @@ const handleMessage = async (bot, msg, cache) => {
         if (await isUserOperator(userId, chatId)) {
           await handleBroadcastGlist(bot, msg);
         } else {
-          bot.sendMessage(chatId, " ");
+          await notifyNoOperator(bot, chatId, userId);
         }
         return;
       }
@@ -418,7 +567,7 @@ const handleMessage = async (bot, msg, cache) => {
         if (await isUserOperator(userId, chatId)) {
           await handleBroadcastCmlist(bot, msg);
         } else {
-          bot.sendMessage(chatId, " ");
+          await notifyNoOperator(bot, chatId, userId);
         }
         return;
       }
@@ -427,7 +576,7 @@ const handleMessage = async (bot, msg, cache) => {
         if (await isUserOperator(userId, chatId)) {
           await handleBroadcastSend(bot, msg);
         } else {
-          bot.sendMessage(chatId, " ");
+          await notifyNoOperator(bot, chatId, userId);
         }
         return;
       }
@@ -436,7 +585,7 @@ const handleMessage = async (bot, msg, cache) => {
         if (await isUserOperator(userId, chatId)) {
           await handleBroadcastG(bot, msg);
         } else {
-          bot.sendMessage(chatId, " ");
+          await notifyNoOperator(bot, chatId, userId);
         }
         return;
       }
@@ -445,7 +594,7 @@ const handleMessage = async (bot, msg, cache) => {
         if (await isUserOperator(userId, chatId)) {
           await handleBroadcastDm(bot, msg);
         } else {
-          bot.sendMessage(chatId, " ");
+          await notifyNoOperator(bot, chatId, userId);
         }
         return;
       }
@@ -454,7 +603,34 @@ const handleMessage = async (bot, msg, cache) => {
         if (await isUserOperator(userId, chatId)) {
           await handleBroadcastDg(bot, msg);
         } else {
-          bot.sendMessage(chatId, " ");
+          await notifyNoOperator(bot, chatId, userId);
+        }
+        return;
+      }
+
+      if (slashFirst === '/cs') {
+        if (await isUserOperator(userId, chatId)) {
+          await handleBroadcastCs(bot, msg);
+        } else {
+          await notifyNoOperator(bot, chatId, userId);
+        }
+        return;
+      }
+
+      if (slashFirst === '/cslist') {
+        if (await isUserOperator(userId, chatId)) {
+          await handleBroadcastCslist(bot, msg);
+        } else {
+          await notifyNoOperator(bot, chatId, userId);
+        }
+        return;
+      }
+
+      if (slashFirst === '/ds') {
+        if (await isUserOperator(userId, chatId)) {
+          await handleBroadcastDs(bot, msg);
+        } else {
+          await notifyNoOperator(bot, chatId, userId);
         }
         return;
       }
@@ -522,7 +698,7 @@ const handleMessage = async (bot, msg, cache) => {
         if (await isUserOperator(userId, chatId)) {
           await handleCurrencyUnitCommand(bot, msg);
         } else {
-          bot.sendMessage(chatId, " ");
+          await notifyNoOperator(bot, chatId, userId);
         }
         return;
       }
@@ -557,7 +733,7 @@ const handleMessage = async (bot, msg, cache) => {
         if (await isUserOperator(userId, chatId)) {
           await handleSkipCommand(bot, msg);
         } else {
-          bot.sendMessage(chatId, " ");
+          await notifyNoOperator(bot, chatId, userId);
         }
         return;
       }
@@ -567,7 +743,7 @@ const handleMessage = async (bot, msg, cache) => {
         if (await isUserOperator(userId, chatId)) {
           await handleDualRateCommand(bot, msg);
         } else {
-          bot.sendMessage(chatId, " ");
+          await notifyNoOperator(bot, chatId, userId);
         }
         return;
       }
@@ -577,7 +753,7 @@ const handleMessage = async (bot, msg, cache) => {
         if (await isUserOperator(userId, chatId)) {
           await handleWithdrawRateCommand(bot, msg);
         } else {
-          bot.sendMessage(chatId, " ");
+          await notifyNoOperator(bot, chatId, userId);
         }
         return;
       }
@@ -587,7 +763,7 @@ const handleMessage = async (bot, msg, cache) => {
         if (await isUserOperator(userId, chatId)) {
           await handleQrToggleCommand(bot, msg);
         } else {
-          bot.sendMessage(chatId, " ");
+          await notifyNoOperator(bot, chatId, userId);
         }
         return;
       }
@@ -597,7 +773,7 @@ const handleMessage = async (bot, msg, cache) => {
         if (await isUserOperator(userId, chatId)) {
           await handleHideCardCommand(bot, msg);
         } else {
-          bot.sendMessage(chatId, " ");
+          await notifyNoOperator(bot, chatId, userId);
         }
         return;
       }
@@ -607,7 +783,7 @@ const handleMessage = async (bot, msg, cache) => {
         if (await isUserOperator(userId, chatId)) {
           await handleShowCardCommand(bot, msg);
         } else {
-          bot.sendMessage(chatId, " ");
+          await notifyNoOperator(bot, chatId, userId);
         }
         return;
       }
@@ -617,7 +793,7 @@ const handleMessage = async (bot, msg, cache) => {
         if (await isUserOperator(userId, chatId)) {
           await handleListHiddenCardsCommand(bot, msg);
         } else {
-          bot.sendMessage(chatId, " ");
+          await notifyNoOperator(bot, chatId, userId);
         }
         return;
       }
@@ -627,7 +803,7 @@ const handleMessage = async (bot, msg, cache) => {
         if (await isUserOperator(userId, chatId)) {
           await handleDeleteCommand(bot, msg);
         } else {
-          bot.sendMessage(chatId, " ");
+          await notifyNoOperator(bot, chatId, userId);
         }
         return;
       }
@@ -638,7 +814,7 @@ const handleMessage = async (bot, msg, cache) => {
         if (await isUserOperator(userId, chatId)) {
           await handleAddInlineCommand(bot, msg);
         } else {
-          bot.sendMessage(chatId, " ");
+          await notifyNoOperator(bot, chatId, userId);
         }
         return;
       }
@@ -648,7 +824,7 @@ const handleMessage = async (bot, msg, cache) => {
         if (await isUserOperator(userId, chatId)) {
           await handleRemoveInlineCommand(bot, msg);
         } else {
-          bot.sendMessage(chatId, " ");
+          await notifyNoOperator(bot, chatId, userId);
         }
         return;
       }
@@ -658,7 +834,7 @@ const handleMessage = async (bot, msg, cache) => {
         if (await isUserOperator(userId, chatId)) {
           await displayInlineButtons(bot, chatId);
         } else {
-          bot.sendMessage(chatId, " ");
+          await notifyNoOperator(bot, chatId, userId);
         }
         return;
       }
@@ -668,7 +844,7 @@ const handleMessage = async (bot, msg, cache) => {
         if (await isUserAdmin(userId)) {
           await handleSetUsdtAddressCommand(bot, msg);
         } else {
-          bot.sendMessage(chatId, " ");
+          await notifyNoOperator(bot, chatId, userId);
         }
         return;
       }
@@ -683,32 +859,44 @@ const handleMessage = async (bot, msg, cache) => {
         return;
       }
       
-      if (messageText === '/report' || messageText.startsWith('/report ')) {
-        const parts = messageText.trim().split(/\s+/).filter(Boolean);
-        let reportOpts = {};
-        if (parts.length >= 2) {
-          const targetId = normalizeReportChatIdArg(parts[1]);
-          if (!targetId) {
-            bot.sendMessage(
-              chatId,
-              "无效的群组 ID。示例：`/report -1001234567890` 或 `/report 1234567890`"
-            );
+      {
+        const reportParts = messageText.trim().split(/\s+/).filter(Boolean);
+        const reportCmd = reportParts[0] ? reportParts[0].split('@')[0] : '';
+        if (reportCmd === '/report' || reportCmd === '/report1') {
+          // /report h [群组ID] — lịch sử rich/Excel theo từng phiên 上课
+          const histArg = reportParts[1] && String(reportParts[1]).toLowerCase();
+          if (reportCmd === '/report' && histArg === 'h') {
+            let reportHOpts = {};
+            if (reportParts.length >= 3) {
+              const targetId = normalizeReportChatIdArg(reportParts[2]);
+              if (!targetId) {
+                bot.sendMessage(
+                  chatId,
+                  "无效的群组 ID。示例：`/report h -1001234567890` 或 `/report h 1234567890`"
+                );
+                return;
+              }
+              reportHOpts = { reportChatId: targetId };
+            }
+            await handleReportHCommand(bot, msg, reportHOpts);
             return;
           }
-          reportOpts = { reportChatId: targetId };
+          // /report [群组ID] — website dashboard (thay /report1)
+          let reportWebOpts = {};
+          if (reportCmd === '/report' && reportParts.length >= 2) {
+            const targetId = normalizeReportChatIdArg(reportParts[1]);
+            if (!targetId) {
+              bot.sendMessage(
+                chatId,
+                "无效的群组 ID。示例：`/report -1001234567890` 或 `/report 1234567890`"
+              );
+              return;
+            }
+            reportWebOpts = { reportChatId: targetId };
+          }
+          await handleReportWebCommand(bot, msg, reportWebOpts);
+          return;
         }
-        await handleReportCommand(bot, chatId, firstName, userId, reportOpts);
-        return;
-      }
-      
-      if (messageText === '/report1') {
-        // Kiểm tra quyền Operator
-        if (await isUserOperator(userId, chatId)) {
-          await handleReport1Command(bot, msg);
-        } else {
-          bot.sendMessage(chatId, " ");
-        }
-        return;
       }
 
       if (slashFirst === '/messagelogs') {
@@ -726,7 +914,7 @@ const handleMessage = async (bot, msg, cache) => {
         if (await isUserOperator(userId, chatId)) {
           await handlePicCommand(bot, msg);
         } else {
-          bot.sendMessage(chatId, " ");
+          await notifyNoOperator(bot, chatId, userId);
         }
         return;
       }
@@ -736,7 +924,7 @@ const handleMessage = async (bot, msg, cache) => {
         if (await isUserOwner(userId)) {
           await handleSetOwnerCommand(bot, msg);
         } else {
-          bot.sendMessage(chatId, " ");
+          await notifyNoOperator(bot, chatId, userId);
         }
         return;
       }
@@ -746,7 +934,7 @@ const handleMessage = async (bot, msg, cache) => {
         if (await isUserOwner(userId)) {
           await handleRemoveCommand(bot, msg);
         } else {
-          bot.sendMessage(chatId, " ");
+          await notifyNoOperator(bot, chatId, userId);
         }
         return;
       }
@@ -756,7 +944,7 @@ const handleMessage = async (bot, msg, cache) => {
         if (await isUserOwner(userId)) {
           await handleMigrateDataCommand(bot, msg);
         } else {
-          bot.sendMessage(chatId, " ");
+          await notifyNoOperator(bot, chatId, userId);
         }
         return;
       }
@@ -767,7 +955,7 @@ const handleMessage = async (bot, msg, cache) => {
         if (await isUserOperator(userId, chatId)) {
           await handleEnableButtonsCommand(bot, msg);
         } else {
-          bot.sendMessage(chatId, " ");
+          await notifyNoOperator(bot, chatId, userId);
         }
         return;
       }
@@ -777,7 +965,7 @@ const handleMessage = async (bot, msg, cache) => {
         if (await isUserOperator(userId, chatId)) {
           await handleDisableButtonsCommand(bot, msg);
         } else {
-          bot.sendMessage(chatId, " ");
+          await notifyNoOperator(bot, chatId, userId);
         }
         return;
       }
@@ -798,7 +986,7 @@ const handleMessage = async (bot, msg, cache) => {
         if (await isUserAdmin(userId)) {
           await handleUsdtConfirmCommand(bot, msg);
         } else {
-          bot.sendMessage(chatId, " ");
+          await notifyNoOperator(bot, chatId, userId);
         }
         return;
       }
@@ -808,7 +996,7 @@ const handleMessage = async (bot, msg, cache) => {
         if (await isUserAdmin(userId)) {
           await handleUsdtRemoveConfirmCommand(bot, msg);
         } else {
-          bot.sendMessage(chatId, " ");
+          await notifyNoOperator(bot, chatId, userId);
         }
         return;
       }
@@ -817,7 +1005,7 @@ const handleMessage = async (bot, msg, cache) => {
         if (await isUserAdmin(userId)) {
           await handleRemoveUsdtCommand(bot, msg);
         } else {
-          bot.sendMessage(chatId, " ");
+          await notifyNoOperator(bot, chatId, userId);
         }
         return;
       }
@@ -845,7 +1033,7 @@ const handleMessage = async (bot, msg, cache) => {
       if (await isUserOperator(userId, chatId)) {
         await handlePlusCommand(bot, msg);
       } else {
-        bot.sendMessage(chatId, " ");
+        await notifyNoOperator(bot, chatId, userId);
       }
       return;
     }
@@ -855,7 +1043,7 @@ const handleMessage = async (bot, msg, cache) => {
       if (await isUserOperator(userId, chatId)) {
         await handleMinusCommand(bot, msg);
       } else {
-        bot.sendMessage(chatId, " ");
+        await notifyNoOperator(bot, chatId, userId);
       }
       return;
     }

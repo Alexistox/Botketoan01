@@ -1,5 +1,6 @@
 const axios = require('axios');
 const { Readable } = require('stream');
+const { parseExtractedMoneyText } = require('./formatter');
 
 /**
  * Trích xuất thông tin ngân hàng từ ảnh sử dụng OpenAI API
@@ -115,27 +116,22 @@ const extractMoneyAmountFromImage = async (imageBuffer) => {
     const base64Url = `data:image/jpeg;base64,${base64Image}`;
     
     // Chuẩn bị prompt để gửi đến OpenAI
-    const prompt = `Hãy tìm và trích xuất số tiền từ hình ảnh này. Tôi cần bạn trích xuất SỐ TIỀN CHÍNH XÁC với TẤT CẢ CÁC CHỮ SỐ.
+    const prompt = `Hãy tìm SỐ TIỀN GIAO DỊCH trên ảnh biên lai và trả về ĐỦ chữ số.
 
-🔍 TÌM KIẾM:
-- Tìm các từ khóa: "SỐ TIỀN", "AMOUNT", "TOTAL", "金额", "số tiền giao dịch"
-- Tìm số có nhiều chữ số với dấu phân cách (như 10,000,000 hoặc 1.000.000)
-- Ưu tiên số lớn nhất trong ảnh
+Số tiền là số in đậm cạnh "đ" / "VND" / "đồng", thường ngay dưới "Thành công".
+KHÔNG lấy số tài khoản, mã giao dịch, mã tra soát, mã tham chiếu, ngày, giờ.
 
-📝 ĐỊNH DẠNG HỖ TRỢ:
-- 10,000,000 VND → trả về '10000000'
-- 1.000.000 EUR → trả về '1000000'  
-- $2,500,000.50 → trả về '2500000.50'
-- 3.500.000,75 → trả về '3500000.75'
-- 500,000 đ → trả về '500000'
+Dấu phân cách hàng nghìn (bỏ khi trả về):
+- phẩy: 10,000,000 → 10000000
+- chấm kiểu Việt Nam: 20.000 → 20000 ; 1.234.567 → 1234567 ; 3.500.000,75 → 3500000.75
+- khoảng trắng / narrow space (VPBank): "20 000 đ" → 20000 ; "1 234 567" → 1234567
+- 500,000 đ → 500000
+- $2,500,000.50 → 2500000.50
 
-⚠️ CHÚ Ý QUAN TRỌNG:
-- KHÔNG ĐƯỢC bỏ qua các số 0
-- PHẢI trích xuất TẤT CẢ chữ số, không rút gọn
-- Nếu thấy '10,000,000' thì trả về '10000000' (7 chữ số)
-- KHÔNG được trả về '10' khi thấy '10,000,000'
+"20 000" và "20.000" là HAI MƯƠI NGHÌN. KHÔNG được trả về 20.
+Gộp mọi nhóm 3 chữ số sau dấu cách hoặc dấu chấm nghìn. Không bỏ số 0.
 
-🎯 XUẤT RA: Chỉ số thuần túy (không đơn vị, không ký tự đặc biệt). VD: '10000000' chứ không phải '10'`;
+Chỉ trả về chữ số (và dấu chấm nếu có phần thập phân thật). Ví dụ: 20000`;
     
     // Tạo yêu cầu gửi đến OpenAI API
     const openAiUrl = "https://api.openai.com/v1/chat/completions";
@@ -149,7 +145,8 @@ const extractMoneyAmountFromImage = async (imageBuffer) => {
             {
               "type": "image_url",
               "image_url": {
-                "url": base64Url
+                "url": base64Url,
+                "detail": "high"
               }
             }
           ]
@@ -174,28 +171,9 @@ const extractMoneyAmountFromImage = async (imageBuffer) => {
       return null;
     }
     
-    // Phân tích kết quả từ OpenAI
     const content = response.data.choices[0].message.content.trim();
-    
-    // Kiểm tra nếu trả về null
-    if (content.toLowerCase() === 'null' || content.toLowerCase() === 'không tìm thấy') {
-      return null;
-    }
-    
-    // Import function để xử lý định dạng số
-    const { parseSpecialNumber } = require('./formatter');
-    
-    // Trích xuất số từ phản hồi
-    const numberMatch = content.match(/[\d,.]+/);
-    if (numberMatch) {
-      const numberStr = numberMatch[0];
-      const amount = parseSpecialNumber(numberStr);
-      return isNaN(amount) ? null : amount;
-    }
-    
-    // Thử parse trực tiếp content như một số
-    const directAmount = parseSpecialNumber(content);
-    return isNaN(directAmount) ? null : directAmount;
+    const amount = parseExtractedMoneyText(content);
+    return amount == null || Number.isNaN(amount) ? null : amount;
     
   } catch (error) {
     console.error('Error calling OpenAI API for money extraction:', error.message);

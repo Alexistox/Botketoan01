@@ -1,6 +1,9 @@
 const BroadcastGroupSet = require('../models/BroadcastGroupSet');
 const BroadcastSavedMessage = require('../models/BroadcastSavedMessage');
+const BroadcastSchedule = require('../models/BroadcastSchedule');
 const { splitTelegramText } = require('../utils/telegramChunks');
+
+const SCHEDULE_TZ = 'Asia/Phnom_Penh';
 
 function commandSource(msg) {
   return (msg.text || msg.caption || '').trim();
@@ -23,18 +26,6 @@ function isCmCommandSource(source) {
 
 function isNumericChatId(s) {
   return /^-?\d+$/.test(String(s).trim());
-}
-
-/** Telegram group IDs are negative; accept /dg 100... as /dg -100... */
-function chatIdPullVariants(raw) {
-  const s = String(raw).trim();
-  const variants = new Set([s]);
-  if (/^\d+$/.test(s)) {
-    variants.add(`-${s}`);
-  } else if (/^-\d+$/.test(s)) {
-    variants.add(s.slice(1));
-  }
-  return [...variants];
 }
 
 async function removeEmptyGroupSets() {
@@ -328,52 +319,384 @@ const handleBroadcastDg = async (bot, msg) => {
   const arg = argsAfterCommand(source);
 
   if (!arg) {
-    const variants = chatIdPullVariants(msg.chat.id.toString());
-    const r = await BroadcastGroupSet.updateMany(
-      {},
-      { $pull: { chatIds: { $in: variants } } }
-    );
+    const cid = msg.chat.id.toString();
+    const r = await BroadcastGroupSet.updateMany({}, { $pull: { chatIds: cid } });
     await removeEmptyGroupSets();
     await bot.sendMessage(
       msg.chat.id,
-      r.modifiedCount
-        ? `已将本群从 ${r.modifiedCount} 个集合中移除。`
-        : '本群不在任何集合中。'
+      `已将本群从所有集合中移除（匹配 ${r.matchedCount}）。`
     );
     return;
   }
 
   if (isNumericChatId(arg)) {
-    const variants = chatIdPullVariants(arg);
-    const r = await BroadcastGroupSet.updateMany(
-      {},
-      { $pull: { chatIds: { $in: variants } } }
-    );
+    const idStr = arg.trim();
+    const r = await BroadcastGroupSet.updateMany({}, { $pull: { chatIds: idStr } });
     await removeEmptyGroupSets();
-    const shown = variants.find((v) => v.startsWith('-')) || variants[0];
     await bot.sendMessage(
       msg.chat.id,
-      r.modifiedCount
-        ? `已将聊天 ${shown} 从 ${r.modifiedCount} 个集合中移除。`
-        : `集合中没有聊天 ${shown}（也已尝试 ${variants.join(' / ')}）。`
+      `已将聊天 ${idStr} 从所有集合中移除（匹配 ${r.matchedCount}）。`
     );
     return;
   }
 
   const tag = arg.toLowerCase();
-  const variants = chatIdPullVariants(msg.chat.id.toString());
-  const r = await BroadcastGroupSet.updateOne(
-    { tag },
-    { $pull: { chatIds: { $in: variants } } }
-  );
+  const cid = msg.chat.id.toString();
+  const r = await BroadcastGroupSet.updateOne({ tag }, { $pull: { chatIds: cid } });
   await removeEmptyGroupSets();
-  if (!r.matchedCount) {
-    await bot.sendMessage(msg.chat.id, `没有集合 "${tag}"。`);
-  } else if (r.modifiedCount) {
+  if (r.matchedCount) {
     await bot.sendMessage(msg.chat.id, `已将本群从集合 "${tag}" 中移除。`);
   } else {
-    await bot.sendMessage(msg.chat.id, `本群不在集合 "${tag}" 中。`);
+    await bot.sendMessage(msg.chat.id, `没有集合 "${tag}"。`);
   }
+};
+
+function parseHHmm(raw) {
+  const m = String(raw || '').trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return null;
+  const h = Number(m[1]);
+  const mi = Number(m[2]);
+  if (!Number.isFinite(h) || !Number.isFinite(mi) || h > 23 || mi > 59) return null;
+  return `${String(h).padStart(2, '0')}:${String(mi).padStart(2, '0')}`;
+}
+
+/**
+ * Parse khung ngày trong tuần: 1=T2 … 7=CN.
+ * Hỗ trợ: 3 | 1-5 | 2,5 | 2.5 | 2:5 | wd/work | we/weekend
+ * @returns {number[]|null} null = không hợp lệ; [] không dùng (caller dùng empty = mọi ngày)
+ */
+function parseDaysOfWeek(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (!s) return null;
+  if (s === 'wd' || s === 'work') return [1, 2, 3, 4, 5];
+  if (s === 'we' || s === 'weekend') return [6, 7];
+
+  // Không nhầm HH:mm thành ngày
+  if (parseHHmm(s)) return null;
+
+  const normalized = s.replace(/[.:]/g, ',');
+  const tokens = normalized.split(',').map((t) => t.trim()).filter(Boolean);
+  if (!tokens.length) return null;
+
+  const days = new Set();
+  for (const tok of tokens) {
+    const range = tok.match(/^([1-7])-([1-7])$/);
+    if (range) {
+      let a = Number(range[1]);
+      let b = Number(range[2]);
+      if (a > b) {
+        const t = a;
+        a = b;
+        b = t;
+      }
+      for (let d = a; d <= b; d += 1) days.add(d);
+      continue;
+    }
+    if (/^[1-7]$/.test(tok)) {
+      days.add(Number(tok));
+      continue;
+    }
+    return null;
+  }
+  if (!days.size) return null;
+  return [...days].sort((a, b) => a - b);
+}
+
+/** Hiển thị: [] → 每日; [1,2,3,4,5] → 1-5; [2,5] → 2,5 */
+function formatDaysOfWeekLabel(days) {
+  const list = Array.isArray(days) ? [...new Set(days.map(Number))].filter((d) => d >= 1 && d <= 7).sort((a, b) => a - b) : [];
+  if (!list.length) return '每日';
+  if (list.length === 7) return '每日';
+
+  const ranges = [];
+  let start = list[0];
+  let prev = list[0];
+  for (let i = 1; i < list.length; i += 1) {
+    if (list[i] === prev + 1) {
+      prev = list[i];
+      continue;
+    }
+    ranges.push(start === prev ? `${start}` : `${start}-${prev}`);
+    start = list[i];
+    prev = list[i];
+  }
+  ranges.push(start === prev ? `${start}` : `${start}-${prev}`);
+  return ranges.join(',');
+}
+
+/** Ngày + giờ + weekday hiện tại theo Asia/Phnom_Penh (Campuchia). weekday: 1=Mon…7=Sun */
+function getScheduleNowParts(date = new Date()) {
+  const fmt = new Intl.DateTimeFormat('en-CA', {
+    timeZone: SCHEDULE_TZ,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false
+  });
+  const parts = {};
+  for (const p of fmt.formatToParts(date)) {
+    if (p.type !== 'literal') parts[p.type] = p.value;
+  }
+  let hour = parts.hour;
+  if (hour === '24') hour = '00';
+
+  const wdShort = new Intl.DateTimeFormat('en-US', {
+    timeZone: SCHEDULE_TZ,
+    weekday: 'short'
+  }).format(date);
+  const weekdayMap = { Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6, Sun: 7 };
+  const weekday = weekdayMap[wdShort] || null;
+
+  return {
+    dateStr: `${parts.year}-${parts.month}-${parts.day}`,
+    timeHHmm: `${hour}:${parts.minute}`,
+    weekday
+  };
+}
+
+function describeScheduleSource(row) {
+  if (row.msgCode) return `code:${row.msgCode}`;
+  if (row.fromChatId != null && row.messageId != null) {
+    return `reply ${row.fromChatId}/${row.messageId}`;
+  }
+  return '?';
+}
+
+async function resolveScheduleMessageSource(row) {
+  if (row.msgCode) {
+    const saved = await BroadcastSavedMessage.findOne({ code: String(row.msgCode).toLowerCase() });
+    if (!saved) {
+      return { ok: false, message: `未找到消息 "${row.msgCode}"。` };
+    }
+    return { ok: true, fromChatId: saved.fromChatId, messageId: saved.messageId };
+  }
+  if (row.fromChatId != null && row.messageId != null) {
+    return { ok: true, fromChatId: String(row.fromChatId), messageId: Number(row.messageId) };
+  }
+  return { ok: false, message: '日程缺少消息来源。' };
+}
+
+/**
+ * Chạy một lịch: copyMessage tới mọi target. Cập nhật lastFiredDate khi bắt đầu (tránh trùng).
+ * @returns {{ ok: number, total: number, errors: string[] }}
+ */
+async function fireBroadcastSchedule(bot, schedule) {
+  const source = await resolveScheduleMessageSource(schedule);
+  if (!source.ok) {
+    return { ok: 0, total: 0, errors: [source.message] };
+  }
+  const resolved = await resolveBroadcastTargets(schedule.target);
+  if (!resolved.ok) {
+    return { ok: 0, total: 0, errors: [resolved.message] };
+  }
+
+  const today = getScheduleNowParts().dateStr;
+  await BroadcastSchedule.updateOne(
+    { _id: schedule._id },
+    { $set: { lastFiredDate: today } }
+  );
+
+  let ok = 0;
+  const errors = [];
+  for (const tid of resolved.targets) {
+    try {
+      await bot.copyMessage(tid, source.fromChatId, source.messageId);
+      ok += 1;
+    } catch (e) {
+      errors.push(`${tid}: ${e.message || e}`);
+    }
+  }
+  return { ok, total: resolved.targets.length, errors };
+}
+
+/**
+ * /cs <消息代码> <群组代码|ID> <HH:mm> [days]
+ * hoặc reply + /cs <群组代码|ID> <HH:mm> [days]
+ * days: 1-5 | 3 | 2,5 | 2.5 | 2:5 | wd | we  (1=T2…7=CN)
+ */
+const handleBroadcastCs = async (bot, msg) => {
+  const source = commandSource(msg);
+  const parts = source.split(/\s+/).filter(Boolean);
+  const cmd = (parts[0] || '').split('@')[0];
+  const usage =
+    '用法：/cs <消息代码> <群组代码或ID> <HH:mm> [days]\n' +
+    '或回复消息后：/cs <群组代码或ID> <HH:mm> [days]\n' +
+    'days 可选：1-5 / 3 / 2,5 / wd / we（1=周一…7=周日；, . : 均可）\n' +
+    '时区：Asia/Phnom_Penh（柬埔寨）';
+
+  if (cmd !== '/cs' || parts.length < 3) {
+    await bot.sendMessage(msg.chat.id, usage);
+    return;
+  }
+
+  const rest = parts.slice(1);
+  let daysOfWeek = [];
+  let timeHHmm = null;
+  let middle;
+
+  if (
+    rest.length >= 2 &&
+    parseDaysOfWeek(rest[rest.length - 1]) &&
+    parseHHmm(rest[rest.length - 2])
+  ) {
+    daysOfWeek = parseDaysOfWeek(rest[rest.length - 1]);
+    timeHHmm = parseHHmm(rest[rest.length - 2]);
+    middle = rest.slice(0, -2);
+  } else if (parseHHmm(rest[rest.length - 1])) {
+    timeHHmm = parseHHmm(rest[rest.length - 1]);
+    middle = rest.slice(0, -1);
+  } else {
+    await bot.sendMessage(
+      msg.chat.id,
+      '时间或日期格式无效。时间用 HH:mm；日期用 1-5 / 3 / 2,5 / wd / we。'
+    );
+    return;
+  }
+
+  let msgCode = null;
+  let fromChatId = null;
+  let messageId = null;
+  let target;
+
+  if (middle.length === 1) {
+    if (!msg.reply_to_message) {
+      await bot.sendMessage(
+        msg.chat.id,
+        '请先回复要定时发送的消息，再发送 /cs <群组代码或ID> <HH:mm> [days]；\n或不回复，使用 /cs <消息代码> <群组代码或ID> <HH:mm> [days]。'
+      );
+      return;
+    }
+    target = middle[0];
+    fromChatId = msg.reply_to_message.chat.id.toString();
+    messageId = msg.reply_to_message.message_id;
+  } else if (middle.length >= 2) {
+    msgCode = middle[0].toLowerCase();
+    target = middle.slice(1).join(' ').trim();
+    const saved = await BroadcastSavedMessage.findOne({ code: msgCode });
+    if (!saved) {
+      await bot.sendMessage(msg.chat.id, `未找到消息 "${msgCode}"。请先用 /cm 保存。`);
+      return;
+    }
+  } else {
+    await bot.sendMessage(msg.chat.id, usage);
+    return;
+  }
+
+  if (!target) {
+    await bot.sendMessage(msg.chat.id, '缺少群组代码或ID。');
+    return;
+  }
+
+  const resolved = await resolveBroadcastTargets(target);
+  if (!resolved.ok) {
+    await bot.sendMessage(msg.chat.id, resolved.message);
+    return;
+  }
+
+  const targetTrim = target.trim();
+  // Cùng nguồn tin (msgCode hoặc reply) + cùng target → thay lịch cũ bằng lệnh mới
+  const sourceFilter = msgCode
+    ? { msgCode }
+    : { fromChatId: String(fromChatId), messageId: Number(messageId) };
+  const removed = await BroadcastSchedule.deleteMany({
+    ...sourceFilter,
+    target: targetTrim
+  });
+  const replaced = removed.deletedCount || 0;
+
+  const createdBy = msg.from ? String(msg.from.id) : '';
+  const row = await BroadcastSchedule.create({
+    msgCode,
+    fromChatId,
+    messageId,
+    target: targetTrim,
+    timeHHmm,
+    daysOfWeek,
+    enabled: true,
+    lastFiredDate: null,
+    createdBy
+  });
+
+  const srcLabel = describeScheduleSource(row);
+  const daysLabel = formatDaysOfWeekLabel(daysOfWeek);
+  const replaceNote = replaced
+    ? `\n已替换旧日程 ${replaced} 条（同一消息/回复 + 同一目标）`
+    : '';
+  await bot.sendMessage(
+    msg.chat.id,
+    `已设置定时发送（${SCHEDULE_TZ}）：\n` +
+      `#${row._id.toString().slice(-6)} ${timeHHmm} ${daysLabel} → ${targetTrim} ← ${srcLabel}\n` +
+      `目标群组数：${resolved.targets.length}${replaceNote}`
+  );
+};
+
+/**
+ * /cslist
+ */
+const handleBroadcastCslist = async (bot, msg) => {
+  const list = await BroadcastSchedule.find().sort({ timeHHmm: 1, createdAt: 1 }).lean();
+  if (!list.length) {
+    await bot.sendMessage(
+      msg.chat.id,
+      '暂无定时发送。用法：/cs <消息代码> <群组代码或ID> <HH:mm> [days]\ndays 例：1-5 / 3 / 2,5 / wd / we'
+    );
+    return;
+  }
+  const lines = list.map((row, i) => {
+    const n = i + 1;
+    const short = String(row._id).slice(-6);
+    const on = row.enabled === false ? ' [停用]' : '';
+    const last = row.lastFiredDate ? ` last=${row.lastFiredDate}` : '';
+    const daysLabel = formatDaysOfWeekLabel(row.daysOfWeek);
+    return `${n}. #${short} ${row.timeHHmm} ${daysLabel} → ${row.target} ← ${describeScheduleSource(row)}${on}${last}`;
+  });
+  await sendTelegramChunks(
+    bot,
+    msg.chat.id,
+    `定时发送列表（${SCHEDULE_TZ}）：\n${lines.join('\n')}\n\n删除：/ds <序号> 或 /ds <短码>`
+  );
+};
+
+/**
+ * /ds <序号|短码>
+ */
+const handleBroadcastDs = async (bot, msg) => {
+  const source = commandSource(msg);
+  const arg = argsAfterCommand(source).trim();
+  if (!arg) {
+    await bot.sendMessage(msg.chat.id, '用法：/ds <序号> 或 /ds <短码>（见 /cslist）');
+    return;
+  }
+
+  const list = await BroadcastSchedule.find().sort({ timeHHmm: 1, createdAt: 1 });
+  if (!list.length) {
+    await bot.sendMessage(msg.chat.id, '暂无定时发送可删除。');
+    return;
+  }
+
+  let row = null;
+  if (/^\d+$/.test(arg)) {
+    const idx = Number(arg);
+    if (idx >= 1 && idx <= list.length) {
+      row = list[idx - 1];
+    }
+  }
+  if (!row) {
+    const needle = arg.replace(/^#/, '').toLowerCase();
+    row = list.find((r) => String(r._id).toLowerCase().endsWith(needle)) || null;
+  }
+  if (!row) {
+    await bot.sendMessage(msg.chat.id, `未找到日程 "${arg}"。请用 /cslist 查看。`);
+    return;
+  }
+
+  await BroadcastSchedule.deleteOne({ _id: row._id });
+  await bot.sendMessage(
+    msg.chat.id,
+    `已删除定时 #${String(row._id).slice(-6)} ${row.timeHHmm} → ${row.target}`
+  );
 };
 
 module.exports = {
@@ -384,5 +707,15 @@ module.exports = {
   handleBroadcastCmlist,
   handleBroadcastSend,
   handleBroadcastDm,
-  handleBroadcastDg
+  handleBroadcastDg,
+  handleBroadcastCs,
+  handleBroadcastCslist,
+  handleBroadcastDs,
+  fireBroadcastSchedule,
+  getScheduleNowParts,
+  getSaigonNowParts: getScheduleNowParts,
+  parseHHmm,
+  parseDaysOfWeek,
+  formatDaysOfWeekLabel,
+  SCHEDULE_TZ
 };

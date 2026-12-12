@@ -286,17 +286,20 @@ const handleDualRateCommand = async (bot, msg) => {
     const senderName = msg.from.first_name;
     const messageText = msg.text;
     
-    // Trích xuất tham số từ tin nhắn
+    // Trích xuất tham số: /d 2/14600 hoặc /d 2 (y mặc định = 1)
     const param = messageText.substring(3).trim();
-    const parts = param.split('/');
-    
-    if (parts.length !== 2) {
-      bot.sendMessage(chatId, "语法无效。例如: /d 2/14600");
+    if (!param) {
+      bot.sendMessage(chatId, "语法无效。例如: /d 2/14600 或 /d 2");
       return;
     }
-    
+    const parts = param.split('/');
+    if (parts.length > 2) {
+      bot.sendMessage(chatId, "语法无效。例如: /d 2/14600 或 /d 2");
+      return;
+    }
+
     const newRate = parseSpecialNumber(parts[0]);
-    const newExRate = parseSpecialNumber(parts[1]);
+    const newExRate = parts.length === 2 ? parseSpecialNumber(parts[1]) : 1;
     
     if (isNaN(newRate) || isNaN(newExRate)) {
       bot.sendMessage(chatId, "输入的数值无效，请检查后重试。");
@@ -371,15 +374,19 @@ const handleWithdrawRateCommand = async (bot, msg) => {
       return;
     }
     
-    const parts = param.split('/');
-    
-    if (parts.length !== 2) {
-      bot.sendMessage(chatId, "语法无效。例如: /d2 3/14800 或者 /d2 off");
+    // /d2 3/14800 hoặc /d2 3 (汇率 mặc định = 1) hoặc /d2 off
+    if (!param) {
+      bot.sendMessage(chatId, "语法无效。例如: /d2 3/14800 或 /d2 3 或者 /d2 off");
       return;
     }
-    
+    const parts = param.split('/');
+    if (parts.length > 2) {
+      bot.sendMessage(chatId, "语法无效。例如: /d2 3/14800 或 /d2 3 或者 /d2 off");
+      return;
+    }
+
     const newWithdrawRate = parseSpecialNumber(parts[0]);
-    const newWithdrawExRate = parseSpecialNumber(parts[1]);
+    const newWithdrawExRate = parts.length === 2 ? parseSpecialNumber(parts[1]) : 1;
     
     if (isNaN(newWithdrawRate) || isNaN(newWithdrawExRate)) {
       bot.sendMessage(chatId, "输入的数值无效，请检查后重试。");

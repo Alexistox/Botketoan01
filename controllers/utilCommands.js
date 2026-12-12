@@ -4,7 +4,7 @@ const Card = require('../models/Card');
 const Config = require('../models/Config');
 const User = require('../models/User');
 const { formatSmart, formatRateValue, formatTelegramMessage, formatWithdrawRateMessage, parseSpecialNumber, evaluateSpecialExpression, isTrc20Address, formatDateUS, getUserNumberFormat, getGroupNumberFormat } = require('../utils/formatter');
-const { sendLongMarkdownMessage } = require('../utils/telegramChunks');
+const { sendReportWithReveal } = require('../utils/reportStream');
 const { isUserOperator } = require('../utils/permissions');
 const { getDepositHistory, getPaymentHistory, getCardSummary } = require('./groupCommands');
 const { getButtonsStatus, getInlineKeyboard } = require('./userCommands');
@@ -316,7 +316,7 @@ const handleReportCommand = async (bot, replyChatId, senderName, userId = null, 
     const showButtons = sameChat ? await getButtonsStatus(reportChatId) : false;
     const keyboard = showButtons ? await getInlineKeyboard(reportChatId) : null;
     
-    await sendLongMarkdownMessage(bot, replyChatId, response, {
+    await sendReportWithReveal(bot, replyChatId, response, {
       parse_mode: 'HTML',
       reply_markup: keyboard
     });
@@ -344,7 +344,9 @@ const handleHelpCommand = async (bot, chatId) => {
 /help - 查看帮助
 /off - 结束会话
 /u - 查看当前USDT地址 或者 u来u来
-/report - 查看交易报告
+/report - 网页交易仪表盘链接（按上课分段）
+/report h - 历史报表（表格+Excel，按上课分段）
+结束 - 当前场次电报报告
 /ops - 操作员列表 或者 操作人
 
 -------------------------
@@ -355,9 +357,10 @@ const handleHelpCommand = async (bot, chatId) => {
 /z1 - OKX P2P USDT/VND 买入价（100tr，跳过首位）
 /z2 - Bybit P2P USDT/VND 买入价（100tr，跳过首位）
 /d [费率]/[汇率] - 临时设置费率和汇率 (例: /d 2/14600)
-/d2 [出款费率]/[出款汇率] - 设置出款费率和汇率 (例: /d2 3/14800)
+/d2 [出款费率]/[出款汇率] - 设置出款费率和汇率 (例: /d2 3/14800；也可 /d2 3 → 汇率=1)
 /d2 off - 关闭出款汇率费率显示
 或者 价格 费率/汇率
+或者 出款 费率/汇率 (例: 出款 3/14800 或 出款 3)
 设置费率 [数值] - 设置费率 (例: 设置费率2)
 设置汇率 [数值] - 设置汇率 (例: 设置汇率14600)
 
@@ -428,6 +431,12 @@ const handleHelpCommand = async (bot, chatId) => {
 /dm [消息代码] - 删除已保存消息
 /send [消息代码] [群组代码或ID] - 将已保存消息发送到目标群组
 回复一条消息后 /send [群组代码或ID] - 直接发送该回复消息
+/cs [消息代码] [群组代码或ID] [HH:mm] [days] - 定时发送（时区 \`Asia/Phnom_Penh\` 柬埔寨）
+  days 可选：1-5=工作日 / 6,7=周末 / 3=仅周三 / wd / we（, . : 均可）
+回复消息后 /cs [群组代码或ID] [HH:mm] [days] - 定时发送该回复消息
+/cslist - 查看定时发送列表
+/ds [序号或短码] - 删除定时发送
+或者 定时 （同 /cs）
 
 -------------------------
 *其他功能:*
@@ -438,7 +447,13 @@ const handleHelpCommand = async (bot, chatId) => {
 -------------------------
 💡 如有疑问请联系群管理员。
 `;
-    bot.sendMessage(chatId, helpMessage, { parse_mode: 'Markdown' });
+    try {
+      await bot.sendMessage(chatId, helpMessage, { parse_mode: 'Markdown' });
+    } catch (mdErr) {
+      // Markdown lỗi (vd `_` trong timezone) → gửi plain text
+      console.warn('handleHelpCommand Markdown failed, fallback plain:', mdErr.message || mdErr);
+      await bot.sendMessage(chatId, helpMessage);
+    }
   } catch (error) {
     console.error('Error in handleHelpCommand:', error);
     bot.sendMessage(chatId, "显示帮助信息时出错。请稍后再试。");
@@ -465,9 +480,10 @@ const handleHelp2Command = async (bot, chatId) => {
 - \`/help\`: trợ giúp ngắn
 - \`/help2\`: trợ giúp chi tiết (lệnh này)
 - \`/off\`: gửi lời kết phiên
-- \`/report\` hoặc \`结束\`: báo cáo tổng hợp nhóm hiện tại
-- \`/report -100...\`: báo cáo nhóm khác (operator/admin nhóm đó); ví dụ \`/report -1001234567890\`
-- \`/report1\`: báo cáo chi tiết hơn (Operator)
+- \`/report\`: link website dashboard nhóm/chat (Operator); \`/report -100...\` dashboard nhóm khác
+- \`/report h\`: lịch sử rich/Excel theo từng phiên 上课; \`/report h -100...\` nhóm khác (Operator)
+- \`结束\`: báo cáo Telegram phiên hiện tại (sau 上课)
+- \`/report1\`: alias của \`/report\` (giữ tương thích)
 
 
 ━━━━━━━━━━━━━━━━━━
@@ -485,7 +501,7 @@ const handleHelp2Command = async (bot, chatId) => {
 - \`设置费率<giá trị>\` (vd: \`设置费率2\`)
 - \`设置汇率<giá trị>\` (vd: \`设置汇率14600\`)
 - \`/d <phí>/<tỷ giá>\` hoặc alias \`价格\`
-- \`/d2 <phí xuất>/<tỷ giá xuất>\`
+- \`/d2 <phí xuất>/<tỷ giá xuất>\` hoặc alias \`出款\` (thiếu y → y=1; vd \`出款 3\`)
 - \`/d2 off\`: tắt hiển thị phí/tỷ giá xuất
 - \`上课\` / \`Start\` / \`开始新账单\`: reset phiên làm việc
 
@@ -507,7 +523,7 @@ const handleHelp2Command = async (bot, chatId) => {
 *6) QR / ảnh / OCR*
 - \`/qr on\` | \`/qr off\`: bật/tắt QR mode
 - \`/c\`: trích xuất thông tin ngân hàng từ ảnh
-- \`/pic on\` | \`/pic off\`: bật/tắt chế độ xử lý reply ảnh (1/2/3)
+- \`/pic on\` | \`/pic off\`: reply \`1\`/\`2\`/\`3\` hoặc \`1*12\`/\`3*x/y\` (phí % theo giao dịch)
 
 ━━━━━━━━━━━━━━━━━━
 *7) 地址 USDT*
@@ -554,6 +570,10 @@ const handleHelp2Command = async (bot, chatId) => {
 - \`/dm <消息代码>\`: 删除已保存消息
 - \`/send <消息代码> <群组代码|ID>\`: 将已保存消息发送到目标群组
 - 回复一条消息后使用 \`/send <群组代码|ID>\`: 直接发送该回复消息
+- \`/cs <消息代码> <群组代码|ID> <HH:mm> [days]\`: lịch gửi (TZ Asia/Phnom_Penh); days vd \`1-5\` / \`3\` / \`2,5\` / \`wd\` / \`we\`
+- Reply + \`/cs <群组代码|ID> <HH:mm> [days]\`: lịch từ tin đang reply
+- \`/cslist\` / \`/ds <số|mã ngắn>\`: liệt kê / xóa lịch
+- Alias \`定时 …\` = \`/cs …\`
 
 💡 *Gợi ý:* trong đa số nhóm, lệnh nghiệp vụ cần quyền Operator trở lên.
 `;
