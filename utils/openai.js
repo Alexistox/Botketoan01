@@ -1,10 +1,15 @@
 const axios = require('axios');
 const { parseExtractedMoneyText } = require('./formatter');
 
+const GOOGLE_AI_KEY = process.env.GOOGLE_AI_API_KEY || process.env.GEMINI_API_KEY || '';
+const GOOGLE_AI_MODEL = process.env.GOOGLE_AI_MODEL || 'gemini-2.5-flash-lite';
+const GOOGLE_AI_BASE = String(
+  process.env.GOOGLE_AI_BASE_URL ||
+    'https://generativelanguage.googleapis.com/v1beta/openai/'
+).replace(/\/$/, '');
+const VISION_PROVIDER = String(process.env.VISION_PROVIDER || 'google').toLowerCase();
 const PIC_VISION_MODEL = process.env.OPENROUTER_MODEL || 'qwen/qwen3.7-flash';
-const PIC_VISION_FALLBACK_MODELS = String(
-  process.env.OPENROUTER_FALLBACK_MODELS || 'google/gemini-2.5-flash-lite'
-)
+const PIC_VISION_FALLBACK_MODELS = String(process.env.OPENROUTER_FALLBACK_MODELS || '')
   .split(',')
   .map((s) => s.trim())
   .filter(Boolean);
@@ -77,37 +82,53 @@ async function visionChatOnce({ url, headers, model, prompt, imageBuffer, maxTok
   return stripModelFences(content);
 }
 
-/** OpenRouter Qwen → Gemini; rồi OpenAI nếu có key. */
+/** Mặc định Google AI Studio gemini-2.5-flash-lite; openai|openrouter giữ đường cũ. */
 async function visionChat(prompt, imageBuffer, maxTokens) {
   const attempts = [];
-  if (process.env.OPENROUTER_API_KEY) {
-    for (const model of openRouterVisionModels()) {
+  const useGoogle =
+    GOOGLE_AI_KEY &&
+    (VISION_PROVIDER === 'google' ||
+      (VISION_PROVIDER !== 'openai' && VISION_PROVIDER !== 'openrouter'));
+  if (useGoogle) {
+    attempts.push({
+      label: `google/${GOOGLE_AI_MODEL}`,
+      url: `${GOOGLE_AI_BASE}/chat/completions`,
+      model: GOOGLE_AI_MODEL,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${GOOGLE_AI_KEY}`,
+      },
+    });
+  } else {
+    if (process.env.OPENROUTER_API_KEY) {
+      for (const model of openRouterVisionModels()) {
+        attempts.push({
+          label: `openrouter/${model}`,
+          url: picVisionUrl(),
+          model,
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
+            'HTTP-Referer': 'https://github.com/Alexistox/Botketoan01',
+            'X-Title': 'botketoan',
+          },
+        });
+      }
+    }
+    if (process.env.OPENAI_API_KEY) {
       attempts.push({
-        label: `openrouter/${model}`,
-        url: picVisionUrl(),
-        model,
+        label: `openai/${OPENAI_VISION_MODEL}`,
+        url: 'https://api.openai.com/v1/chat/completions',
+        model: OPENAI_VISION_MODEL,
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
-          'HTTP-Referer': 'https://github.com/Alexistox/Botketoan01',
-          'X-Title': 'botketoan'
-        }
+          Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
+        },
       });
     }
   }
-  if (process.env.OPENAI_API_KEY) {
-    attempts.push({
-      label: `openai/${OPENAI_VISION_MODEL}`,
-      url: 'https://api.openai.com/v1/chat/completions',
-      model: OPENAI_VISION_MODEL,
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${process.env.OPENAI_API_KEY}`
-      }
-    });
-  }
   if (!attempts.length) {
-    console.error('Vision: thiếu OPENROUTER_API_KEY hoặc OPENAI_API_KEY');
+    console.error('Vision: thiếu GOOGLE_AI_API_KEY (xem google-ai.env.sample)');
     return null;
   }
 
@@ -118,7 +139,7 @@ async function visionChat(prompt, imageBuffer, maxTokens) {
         ...a,
         prompt,
         imageBuffer,
-        maxTokens
+        maxTokens,
       });
       if (content) return content;
     } catch (error) {
