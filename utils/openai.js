@@ -2,7 +2,7 @@ const axios = require('axios');
 const { parseExtractedMoneyText } = require('./formatter');
 
 const GOOGLE_AI_KEY = process.env.GOOGLE_AI_API_KEY || process.env.GEMINI_API_KEY || '';
-const GOOGLE_AI_MODEL = process.env.GOOGLE_AI_MODEL || 'gemini-2.5-flash-lite';
+const GOOGLE_AI_MODEL = process.env.GOOGLE_AI_MODEL || 'gemini-3.5-flash-lite';
 const GOOGLE_AI_BASE = String(
   process.env.GOOGLE_AI_BASE_URL ||
     'https://generativelanguage.googleapis.com/v1beta/openai/'
@@ -82,7 +82,7 @@ async function visionChatOnce({ url, headers, model, prompt, imageBuffer, maxTok
   return stripModelFences(content);
 }
 
-/** Mặc định Google AI Studio gemini-2.5-flash-lite; openai|openrouter giữ đường cũ. */
+/** Mặc định Google AI Studio gemini-3.5-flash-lite; openai|openrouter giữ đường cũ. */
 async function visionChat(prompt, imageBuffer, maxTokens) {
   const attempts = [];
   const useGoogle =
