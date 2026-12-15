@@ -2,6 +2,15 @@ const BroadcastGroupSet = require('../models/BroadcastGroupSet');
 const BroadcastSavedMessage = require('../models/BroadcastSavedMessage');
 const BroadcastSchedule = require('../models/BroadcastSchedule');
 const { splitTelegramText } = require('../utils/telegramChunks');
+const {
+  normalizeMessageIds,
+  rememberMediaGroup,
+  resolveAlbumMessageIds,
+  copyBroadcastMessages
+} = require('../utils/broadcastAlbum');
+
+const ALBUM_INCOMPLETE =
+  '相册还不完整。请在群里重新发送整组图片（机器人需要看到每一张），然后再使用 /cs 或 /send。';
 
 const SCHEDULE_TZ = 'Asia/Phnom_Penh';
 
@@ -84,12 +93,10 @@ const handleBroadcastCm = async (bot, msg) => {
   }
   const code = codeRaw.toLowerCase();
 
-  let fromChatId;
-  let messageId;
+  let sourceMessage;
 
   if (msg.reply_to_message) {
-    fromChatId = msg.reply_to_message.chat.id.toString();
-    messageId = msg.reply_to_message.message_id;
+    sourceMessage = msg.reply_to_message;
   } else {
     const hasMedia = !!(
       msg.photo ||
@@ -103,8 +110,7 @@ const handleBroadcastCm = async (bot, msg) => {
     );
     const cap = msg.caption || '';
     if (hasMedia && isCmCommandSource(cap)) {
-      fromChatId = msg.chat.id.toString();
-      messageId = msg.message_id;
+      sourceMessage = msg;
     } else {
       await bot.sendMessage(
         msg.chat.id,
@@ -114,12 +120,22 @@ const handleBroadcastCm = async (bot, msg) => {
     }
   }
 
+  const album = await resolveAlbumMessageIds(sourceMessage);
+  if (!album.ok) {
+    await bot.sendMessage(msg.chat.id, ALBUM_INCOMPLETE);
+    return;
+  }
+  const messageIds = album.messageIds;
+  const fromChatId = sourceMessage.chat.id.toString();
+  const messageId = messageIds[0];
+
   await BroadcastSavedMessage.findOneAndUpdate(
     { code },
-    { fromChatId, messageId },
+    { fromChatId, messageId, messageIds },
     { upsert: true, new: true }
   );
-  await bot.sendMessage(msg.chat.id, `已保存消息 "${code}"。`);
+  const albumNote = messageIds.length > 1 ? `（相册 ${messageIds.length} 张，含说明）` : '';
+  await bot.sendMessage(msg.chat.id, `已保存消息 "${code}"${albumNote}。`);
 };
 
 /**
@@ -189,7 +205,12 @@ const handleBroadcastCmlist = async (bot, msg) => {
   for (const row of list) {
     await bot.sendMessage(msg.chat.id, `代码 "${row.code}" 的内容：`);
     try {
-      await bot.copyMessage(msg.chat.id, row.fromChatId, row.messageId);
+      await copyBroadcastMessages(
+        bot,
+        msg.chat.id,
+        row.fromChatId,
+        normalizeMessageIds(row.messageIds, row.messageId)
+      );
     } catch (e) {
       await bot.sendMessage(
         msg.chat.id,
@@ -240,7 +261,7 @@ const handleBroadcastSend = async (bot, msg) => {
   }
 
   let fromChatId;
-  let messageId;
+  let messageIds;
 
   if (parts.length === 2) {
     if (!msg.reply_to_message) {
@@ -250,8 +271,13 @@ const handleBroadcastSend = async (bot, msg) => {
       );
       return;
     }
+    const album = await resolveAlbumMessageIds(msg.reply_to_message);
+    if (!album.ok) {
+      await bot.sendMessage(msg.chat.id, ALBUM_INCOMPLETE);
+      return;
+    }
     fromChatId = msg.reply_to_message.chat.id.toString();
-    messageId = msg.reply_to_message.message_id;
+    messageIds = album.messageIds;
   } else {
     const msgCode = parts[1].toLowerCase();
     const saved = await BroadcastSavedMessage.findOne({ code: msgCode });
@@ -260,7 +286,7 @@ const handleBroadcastSend = async (bot, msg) => {
       return;
     }
     fromChatId = saved.fromChatId;
-    messageId = saved.messageId;
+    messageIds = normalizeMessageIds(saved.messageIds, saved.messageId);
   }
 
   const target =
@@ -276,7 +302,7 @@ const handleBroadcastSend = async (bot, msg) => {
   const errors = [];
   for (const tid of targets) {
     try {
-      await bot.copyMessage(tid, fromChatId, messageId);
+      await copyBroadcastMessages(bot, tid, fromChatId, messageIds);
       ok += 1;
     } catch (e) {
       errors.push(`${tid}: ${e.message || e}`);
@@ -470,10 +496,18 @@ async function resolveScheduleMessageSource(row) {
     if (!saved) {
       return { ok: false, message: `未找到消息 "${row.msgCode}"。` };
     }
-    return { ok: true, fromChatId: saved.fromChatId, messageId: saved.messageId };
+    return {
+      ok: true,
+      fromChatId: saved.fromChatId,
+      messageIds: normalizeMessageIds(saved.messageIds, saved.messageId)
+    };
   }
   if (row.fromChatId != null && row.messageId != null) {
-    return { ok: true, fromChatId: String(row.fromChatId), messageId: Number(row.messageId) };
+    return {
+      ok: true,
+      fromChatId: String(row.fromChatId),
+      messageIds: normalizeMessageIds(row.messageIds, row.messageId)
+    };
   }
   return { ok: false, message: '日程缺少消息来源。' };
 }
@@ -502,7 +536,7 @@ async function fireBroadcastSchedule(bot, schedule) {
   const errors = [];
   for (const tid of resolved.targets) {
     try {
-      await bot.copyMessage(tid, source.fromChatId, source.messageId);
+      await copyBroadcastMessages(bot, tid, source.fromChatId, source.messageIds);
       ok += 1;
     } catch (e) {
       errors.push(`${tid}: ${e.message || e}`);
@@ -558,6 +592,7 @@ const handleBroadcastCs = async (bot, msg) => {
   let msgCode = null;
   let fromChatId = null;
   let messageId = null;
+  let messageIds = [];
   let target;
 
   if (middle.length === 1) {
@@ -569,8 +604,14 @@ const handleBroadcastCs = async (bot, msg) => {
       return;
     }
     target = middle[0];
+    const album = await resolveAlbumMessageIds(msg.reply_to_message);
+    if (!album.ok) {
+      await bot.sendMessage(msg.chat.id, ALBUM_INCOMPLETE);
+      return;
+    }
     fromChatId = msg.reply_to_message.chat.id.toString();
-    messageId = msg.reply_to_message.message_id;
+    messageIds = album.messageIds;
+    messageId = messageIds[0];
   } else if (middle.length >= 2) {
     msgCode = middle[0].toLowerCase();
     target = middle.slice(1).join(' ').trim();
@@ -579,6 +620,7 @@ const handleBroadcastCs = async (bot, msg) => {
       await bot.sendMessage(msg.chat.id, `未找到消息 "${msgCode}"。请先用 /cm 保存。`);
       return;
     }
+    messageIds = normalizeMessageIds(saved.messageIds, saved.messageId);
   } else {
     await bot.sendMessage(msg.chat.id, usage);
     return;
@@ -611,6 +653,7 @@ const handleBroadcastCs = async (bot, msg) => {
     msgCode,
     fromChatId,
     messageId,
+    messageIds,
     target: targetTrim,
     timeHHmm,
     daysOfWeek,
@@ -619,6 +662,7 @@ const handleBroadcastCs = async (bot, msg) => {
     createdBy
   });
 
+  const albumNote = messageIds.length > 1 ? `（相册 ${messageIds.length} 张）` : '';
   const srcLabel = describeScheduleSource(row);
   const daysLabel = formatDaysOfWeekLabel(daysOfWeek);
   const replaceNote = replaced
@@ -627,7 +671,7 @@ const handleBroadcastCs = async (bot, msg) => {
   await bot.sendMessage(
     msg.chat.id,
     `已设置定时发送（${SCHEDULE_TZ}）：\n` +
-      `#${row._id.toString().slice(-6)} ${timeHHmm} ${daysLabel} → ${targetTrim} ← ${srcLabel}\n` +
+      `#${row._id.toString().slice(-6)} ${timeHHmm} ${daysLabel} → ${targetTrim} ← ${srcLabel}${albumNote}\n` +
       `目标群组数：${resolved.targets.length}${replaceNote}`
   );
 };
@@ -712,6 +756,7 @@ module.exports = {
   handleBroadcastCslist,
   handleBroadcastDs,
   fireBroadcastSchedule,
+  rememberMediaGroup,
   getScheduleNowParts,
   getSaigonNowParts: getScheduleNowParts,
   parseHHmm,

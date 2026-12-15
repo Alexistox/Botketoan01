@@ -15,6 +15,11 @@ const BroadcastSavedMessageSchema = new mongoose.Schema({
   messageId: {
     type: Number,
     required: true
+  },
+  /** Cả album; rỗng nghĩa là chỉ messageId */
+  messageIds: {
+    type: [Number],
+    default: []
   }
 }, { timestamps: true });
 
