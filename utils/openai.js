@@ -1,9 +1,9 @@
 const axios = require('axios');
 const { parseExtractedMoneyText } = require('./formatter');
 
-const PIC_VISION_MODEL = process.env.OPENROUTER_MODEL || 'google/gemini-2.5-flash-lite';
+const PIC_VISION_MODEL = process.env.OPENROUTER_MODEL || 'qwen/qwen3.7-flash';
 const PIC_VISION_FALLBACK_MODELS = String(
-  process.env.OPENROUTER_FALLBACK_MODELS || 'qwen/qwen3.7-flash'
+  process.env.OPENROUTER_FALLBACK_MODELS || 'google/gemini-2.5-flash-lite'
 )
   .split(',')
   .map((s) => s.trim())
@@ -77,7 +77,7 @@ async function visionChatOnce({ url, headers, model, prompt, imageBuffer, maxTok
   return stripModelFences(content);
 }
 
-/** OpenRouter Gemini → Qwen; rồi OpenAI nếu có key. */
+/** OpenRouter Qwen → Gemini; rồi OpenAI nếu có key. */
 async function visionChat(prompt, imageBuffer, maxTokens) {
   const attempts = [];
   if (process.env.OPENROUTER_API_KEY) {
