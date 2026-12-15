@@ -2,10 +2,29 @@ const axios = require('axios');
 const { parseExtractedMoneyText } = require('./formatter');
 
 const PIC_VISION_MODEL = process.env.OPENROUTER_MODEL || 'google/gemini-2.5-flash-lite';
+const PIC_VISION_FALLBACK_MODELS = String(
+  process.env.OPENROUTER_FALLBACK_MODELS || 'qwen/qwen3.7-flash'
+)
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+const OPENAI_VISION_MODEL = process.env.OPENAI_MODEL || 'gpt-4o-mini';
 
 function picVisionUrl() {
   const base = process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1';
   return `${String(base).replace(/\/$/, '')}/chat/completions`;
+}
+
+function openRouterVisionModels() {
+  const seen = new Set();
+  const models = [];
+  for (const m of [PIC_VISION_MODEL, ...PIC_VISION_FALLBACK_MODELS]) {
+    const id = String(m || '').trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    models.push(id);
+  }
+  return models;
 }
 
 function stripModelFences(content) {
@@ -23,15 +42,18 @@ function emptyToNull(value) {
   return text;
 }
 
-async function visionChat(prompt, imageBuffer, maxTokens) {
-  const apiKey = process.env.OPENROUTER_API_KEY;
-  if (!apiKey) {
-    console.error('Vision: thiếu OPENROUTER_API_KEY');
-    return null;
-  }
+function visionError(label, error) {
+  const status = error.response && error.response.status;
+  const detail = error.response && error.response.data
+    ? JSON.stringify(error.response.data).slice(0, 200)
+    : error.message;
+  console.error(`Vision ${label}${status ? ` HTTP ${status}` : ''}: ${detail}`);
+}
+
+async function visionChatOnce({ url, headers, model, prompt, imageBuffer, maxTokens, label }) {
   const base64Url = `data:image/jpeg;base64,${imageBuffer.toString('base64')}`;
-  const response = await axios.post(picVisionUrl(), {
-    model: PIC_VISION_MODEL,
+  const response = await axios.post(url, {
+    model,
     temperature: 0,
     max_tokens: maxTokens,
     messages: [
@@ -45,23 +67,67 @@ async function visionChat(prompt, imageBuffer, maxTokens) {
     ]
   }, {
     timeout: 30000,
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
-      'HTTP-Referer': 'https://github.com/Alexistox/Botketoan01',
-      'X-Title': 'botketoan'
-    }
+    headers
   });
   const content = response.data?.choices?.[0]?.message?.content;
-  return content ? stripModelFences(content) : null;
+  if (!content) {
+    console.error(`Vision ${label}: invalid response`);
+    return null;
+  }
+  return stripModelFences(content);
 }
 
-function visionError(error) {
-  const status = error.response && error.response.status;
-  const detail = error.response && error.response.data
-    ? JSON.stringify(error.response.data).slice(0, 200)
-    : error.message;
-  console.error(`Vision OpenRouter${status ? ` HTTP ${status}` : ''}: ${detail}`);
+/** OpenRouter Gemini → Qwen; rồi OpenAI nếu có key. */
+async function visionChat(prompt, imageBuffer, maxTokens) {
+  const attempts = [];
+  if (process.env.OPENROUTER_API_KEY) {
+    for (const model of openRouterVisionModels()) {
+      attempts.push({
+        label: `openrouter/${model}`,
+        url: picVisionUrl(),
+        model,
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
+          'HTTP-Referer': 'https://github.com/Alexistox/Botketoan01',
+          'X-Title': 'botketoan'
+        }
+      });
+    }
+  }
+  if (process.env.OPENAI_API_KEY) {
+    attempts.push({
+      label: `openai/${OPENAI_VISION_MODEL}`,
+      url: 'https://api.openai.com/v1/chat/completions',
+      model: OPENAI_VISION_MODEL,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${process.env.OPENAI_API_KEY}`
+      }
+    });
+  }
+  if (!attempts.length) {
+    console.error('Vision: thiếu OPENROUTER_API_KEY hoặc OPENAI_API_KEY');
+    return null;
+  }
+
+  for (let i = 0; i < attempts.length; i++) {
+    const a = attempts[i];
+    try {
+      const content = await visionChatOnce({
+        ...a,
+        prompt,
+        imageBuffer,
+        maxTokens
+      });
+      if (content) return content;
+    } catch (error) {
+      visionError(a.label, error);
+    }
+    const next = attempts[i + 1];
+    if (next) console.warn(`Vision: ${a.label} lỗi → thử ${next.label}`);
+  }
+  return null;
 }
 
 /**
@@ -97,8 +163,7 @@ bankName là tên ngân hàng đúng chữ trên ảnh. bankNameEnglish là tên
     }
     return bankInfo;
   } catch (error) {
-    if (error.response) visionError(error);
-    else console.error('Error parsing bank vision:', error.message);
+    console.error('Error parsing bank vision:', error.message);
     return null;
   }
 };
@@ -136,7 +201,7 @@ Chỉ trả về chữ số (và dấu chấm nếu có phần thập phân th�
     const amount = parseExtractedMoneyText(content);
     return amount == null || Number.isNaN(amount) ? null : amount;
   } catch (error) {
-    visionError(error);
+    console.error('Error parsing money vision:', error.message);
     return null;
   }
 };
