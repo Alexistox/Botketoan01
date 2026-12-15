@@ -20,17 +20,6 @@ const maybeDeleteReplyTriggerMessage = async (bot, chatId, msg) => {
 };
 
 /**
- * Pic/bank: fakeMsg.message_id = tin gốc (trùng id trong báo cáo). Chỉ dùng cho báo cáo, không gửi tin “已提取金额”.
- */
-const replyToSourceBillOpts = (msg) => {
-  if (msg._deleteReplyTriggerMessageId == null) return {};
-  const id = msg.message_id;
-  const n = typeof id === 'number' ? id : parseInt(String(id), 10);
-  if (!Number.isFinite(n)) return {};
-  return { reply_to_message_id: n };
-};
-
-/**
  * Xử lý lệnh thêm tiền (+)
  */
 const handlePlusCommand = async (bot, msg) => {
@@ -132,8 +121,7 @@ const handlePlusCommand = async (bot, msg) => {
       
       await sendReportWithReveal(bot, chatId, response, {
         parse_mode: 'HTML',
-        reply_markup: keyboard,
-        ...replyToSourceBillOpts(msg)
+        reply_markup: keyboard
       });
       await maybeDeleteReplyTriggerMessage(bot, chatId, msg);
       return;
@@ -296,8 +284,7 @@ const handlePlusCommand = async (bot, msg) => {
     
     await sendReportWithReveal(bot, chatId, response, {
       parse_mode: 'HTML',
-      reply_markup: keyboard,
-      ...replyToSourceBillOpts(msg)
+      reply_markup: keyboard
     });
     await maybeDeleteReplyTriggerMessage(bot, chatId, msg);
     
@@ -534,8 +521,7 @@ const handleMinusCommand = async (bot, msg) => {
     
     await sendReportWithReveal(bot, chatId, response, {
       parse_mode: 'HTML',
-      reply_markup: keyboard,
-      ...replyToSourceBillOpts(msg)
+      reply_markup: keyboard
     });
     await maybeDeleteReplyTriggerMessage(bot, chatId, msg);
     
@@ -733,8 +719,7 @@ const handlePercentCommand = async (bot, msg) => {
     
     await sendReportWithReveal(bot, chatId, response, {
       parse_mode: 'HTML',
-      reply_markup: keyboard,
-      ...replyToSourceBillOpts(msg)
+      reply_markup: keyboard
     });
     await maybeDeleteReplyTriggerMessage(bot, chatId, msg);
     
