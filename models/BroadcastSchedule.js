@@ -19,6 +19,11 @@ const BroadcastScheduleSchema = new mongoose.Schema({
     type: Number,
     default: null
   },
+  /** Album đã reply; rỗng nghĩa là chỉ messageId. Lịch theo msgCode lấy id lúc bắn. */
+  messageIds: {
+    type: [Number],
+    default: []
+  },
   target: {
     type: String,
     required: true,
