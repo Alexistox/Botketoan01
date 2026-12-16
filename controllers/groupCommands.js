@@ -4,6 +4,13 @@ const Card = require('../models/Card');
 const Config = require('../models/Config');
 const { formatSmart, formatRateValue, formatTelegramMessage, formatWithdrawRateMessage, parseSpecialNumber, formatDateUS, getUserNumberFormat, getGroupNumberFormat } = require('../utils/formatter');
 const { getButtonsStatus, getInlineKeyboard } = require('./userCommands');
+const {
+  displayedDepositId,
+  setNextDepositId,
+  clearNextDepositId,
+  parseLedgerIdStart
+} = require('../utils/ledgerIds');
+const { isUserOperator } = require('../utils/permissions');
 const { sendLongMarkdownMessage } = require('../utils/telegramChunks');
 
 /**
@@ -43,6 +50,7 @@ const handleClearCommand = async (bot, msg) => {
       group.usdtPaid = 0;
       group.remainingUSDT = 0;
       group.lastClearDate = new Date();
+      clearNextDepositId(group);
     }
     
     await group.save();
@@ -462,6 +470,7 @@ const handleDeleteCommand = async (bot, msg) => {
       group.withdrawRate = null;
       group.withdrawExchangeRate = null;
       group.lastClearDate = new Date();
+      clearNextDepositId(group);
     }
     
     await group.save();
@@ -510,7 +519,7 @@ const getDepositHistory = async (chatId) => {
     // Gán ID theo thứ tự giao dịch (mới nhất = length)
     const entries = transactions.map((t, index) => {
       return {
-        id: transactions.length - index, // ID mới nhất = length, cũ nhất = 1
+        id: displayedDepositId(t, index, transactions.length),
         details: t.details,
         messageId: t.messageId || null,
         chatLink: t.messageId ? `https://t.me/c/${chatId.toString().replace('-100', '')}/${t.messageId}` : null,
@@ -612,8 +621,33 @@ const getCardSummary = async (chatId) => {
   }
 };
 
+const handleSetLedgerIdCommand = async (bot, msg) => {
+  const chatId = msg.chat.id;
+  const parsed = parseLedgerIdStart(msg.text);
+  if (!parsed.ok) {
+    await bot.sendMessage(chatId, '格式：/nid -1001234567890 100\n先写群组 ID，再写起始编号。下一笔入账/出款 ID 从该数字开始。下发 ! 编号不变。');
+    return;
+  }
+  try {
+    if (!(await isUserOperator(msg.from.id, parsed.chatId))) {
+      await bot.sendMessage(chatId, '你不是该群组的操作员。');
+      return;
+    }
+    const result = await setNextDepositId(parsed.chatId, parsed.n);
+    if (!result.ok) {
+      await bot.sendMessage(chatId, `ID 必须大于当前最大入账/出款编号 ${result.max}。`);
+      return;
+    }
+    await bot.sendMessage(chatId, `已设置群组 ${parsed.chatId}。下一笔入账/出款 ID 从 ${result.n} 开始。下发 ! 编号不变。`);
+  } catch (error) {
+    console.error('Error in handleSetLedgerIdCommand:', error);
+    await bot.sendMessage(chatId, '设置起始 ID 时出错。请稍后再试。');
+  }
+};
+
 module.exports = {
   handleClearCommand,
+  handleSetLedgerIdCommand,
   handleRateCommand,
   handleExchangeRateCommand,
   handleDualRateCommand,
