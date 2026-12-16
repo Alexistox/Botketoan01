@@ -736,6 +736,15 @@ const handleMessage = async (bot, msg, cache) => {
         return;
       }
       
+      if (messageText === '/id' || messageText.startsWith('/id ') || messageText.startsWith('/id@')) {
+        if (await isUserOperator(userId, chatId)) {
+          await handleSetLedgerIdCommand(bot, msg);
+        } else {
+          await notifyNoOperator(bot, chatId, userId);
+        }
+        return;
+      }
+
       if (messageText.startsWith('/skip ')) {
         // Kiểm tra quyền Operator
         if (await isUserOperator(userId, chatId)) {
@@ -1134,6 +1143,7 @@ const sendWelcomeMessage = async (bot, chatId, member) => {
 // Phần còn lại của file sẽ import các controller khác
 const { 
   handleClearCommand,
+  handleSetLedgerIdCommand,
   handleRateCommand,
   handleExchangeRateCommand,
   handleDualRateCommand,

@@ -6,6 +6,7 @@ const { formatSmart, formatRateValue, formatRateFactor, formatDepositRateSuffix,
 const { getDepositHistory, getPaymentHistory, getCardSummary } = require('./groupCommands');
 const { getButtonsStatus, getInlineKeyboard } = require('./userCommands');
 const { sendReportWithReveal } = require('../utils/reportStream');
+const { takeNextDepositDisplayId, findDepositTransactionById } = require('../utils/ledgerIds');
 const { sendPrivateNotice } = require('../utils/ephemeralBotMessages');
 
 /** Sau khi +/-/下发 thành công: xóa tin reply "1"/"2"/"3" (pic / bank). */
@@ -182,6 +183,7 @@ const handlePlusCommand = async (bot, msg) => {
     }
     
     // Lưu giao dịch mới
+    const depositDisplayId = await takeNextDepositDisplayId(chatId);
     const transaction = new Transaction({
       chatId: chatId.toString(),
       type: 'deposit',
@@ -197,7 +199,8 @@ const handlePlusCommand = async (bot, msg) => {
       rate: storedRate,
       exchangeRate: yValue,
       timestamp: new Date(),
-      messageId
+      messageId,
+      ...(depositDisplayId != null ? { displayId: depositDisplayId } : {})
     });
     
     await transaction.save();
@@ -415,6 +418,7 @@ const handleMinusCommand = async (bot, msg) => {
       details = `\`${formatTimeShort(new Date())}\` -*${formatSmart(amountVND, userFormat)}*${rateSuffix} = ${formatSmart(minusUSDT, userFormat)} ${senderMd}`;
     }
     // Lưu giao dịch mới
+    const withdrawDisplayId = await takeNextDepositDisplayId(chatId);
     const transaction = new Transaction({
       chatId: chatId.toString(),
       type: 'withdraw',
@@ -429,7 +433,8 @@ const handleMinusCommand = async (bot, msg) => {
       rate: storedRate,
       exchangeRate: yValue,
       timestamp: new Date(),
-      messageId
+      messageId,
+      ...(withdrawDisplayId != null ? { displayId: withdrawDisplayId } : {})
     });
     
     await transaction.save();
@@ -912,14 +917,20 @@ const handleSkipCommand = async (bot, msg) => {
       }).sort({ timestamp: -1 });
     }
     
-    // Kiểm tra xem ID có hợp lệ không
-    if (id > transactions.length) {
-      bot.sendMessage(chatId, `ID无效。${isPaymentId ? '下发' : '入款'}记录中只有 ${transactions.length} 个条目。`);
-      return;
+    let transaction;
+    if (isPaymentId) {
+      if (id > transactions.length) {
+        bot.sendMessage(chatId, `ID无效。下发记录中只有 ${transactions.length} 个条目。`);
+        return;
+      }
+      transaction = transactions[transactions.length - id];
+    } else {
+      transaction = await findDepositTransactionById(chatId, group, id);
+      if (!transaction) {
+        bot.sendMessage(chatId, 'ID无效。入款记录中没有这个编号。');
+        return;
+      }
     }
-    
-    // Lấy giao dịch cần skip - với ID mới (mới nhất = length), cần tính index ngược lại
-    const transaction = transactions[transactions.length - id];
     
     // Đánh dấu giao dịch là đã skip
     transaction.skipped = true;
