@@ -11,6 +11,7 @@ const NodeCache = require('node-cache');
 // Import controllers và utils
 const { handleMessage } = require('./controllers/messageController');
 const { handleInlineButtonCallback } = require('./controllers/userCommands');
+const { handleMyChatMember, noteGroupMigration } = require('./controllers/adminJoinPrompt');
 const { connectDB } = require('./config/db');
 const { startServerFeeWatcher } = require('./services/serverFeeWatcher');
 const { startBroadcastScheduleWatcher } = require('./services/broadcastScheduleWatcher');
@@ -33,11 +34,21 @@ installBotMessageLogger(bot);
 
 // Xử lý tin nhắn (user + sticker + media…). Tin bot gửi được logger bọc _request.
 bot.on('message', async (msg) => {
+  if (noteGroupMigration(msg)) return;
   try {
     await handleMessage(bot, msg, cache);
   } catch (error) {
     console.error('Error handling message:', error);
     bot.sendMessage(msg.chat.id, "处理消息时出错。请稍后再试。");
+  }
+});
+
+// Bot vừa được thêm vào nhóm: xin quyền admin bằng một nút.
+bot.on('my_chat_member', async (update) => {
+  try {
+    await handleMyChatMember(bot, update);
+  } catch (error) {
+    console.error('Error handling my_chat_member:', error);
   }
 });
 
