@@ -1,12 +1,21 @@
 const Group = require('../models/Group');
 const Transaction = require('../models/Transaction');
 
+function normalizeGroupChatId(raw) {
+  if (raw == null) return null;
+  const s = String(raw).trim().split('@')[0].trim();
+  if (!s || !/^-?\d+$/.test(s)) return null;
+  if (s.startsWith('-')) return s;
+  return `-100${s}`;
+}
+
 function parseLedgerIdStart(text) {
-  const match = String(text || '').trim().match(/^\/id(?:@\w+)?\s+(\d+)\s*$/i);
+  const match = String(text || '').trim().match(/^\/id(?:@\w+)?\s+(-?\d+)\s+(\d+)\s*$/i);
   if (!match) return { ok: false };
-  const n = Number(match[1]);
-  if (!Number.isInteger(n) || n < 1) return { ok: false };
-  return { ok: true, n };
+  const chatId = normalizeGroupChatId(match[1]);
+  const n = Number(match[2]);
+  if (!chatId || !Number.isInteger(n) || n < 1) return { ok: false };
+  return { ok: true, chatId, n };
 }
 
 function displayedDepositId(tx, indexFromNewest, total) {
@@ -101,6 +110,7 @@ function clearNextDepositId(group) {
 }
 
 module.exports = {
+  normalizeGroupChatId,
   parseLedgerIdStart,
   displayedDepositId,
   maxDisplayedDepositId,

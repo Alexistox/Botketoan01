@@ -10,6 +10,7 @@ const {
   clearNextDepositId,
   parseLedgerIdStart
 } = require('../utils/ledgerIds');
+const { isUserOperator } = require('../utils/permissions');
 const { sendLongMarkdownMessage } = require('../utils/telegramChunks');
 
 /**
@@ -624,16 +625,20 @@ const handleSetLedgerIdCommand = async (bot, msg) => {
   const chatId = msg.chat.id;
   const parsed = parseLedgerIdStart(msg.text);
   if (!parsed.ok) {
-    await bot.sendMessage(chatId, '格式：/id 100\n下一笔入账/出款 ID 从该数字开始。下发 ! 编号不变。');
+    await bot.sendMessage(chatId, '格式：/id -1001234567890 100\n先写群组 ID，再写起始编号。下一笔入账/出款 ID 从该数字开始。下发 ! 编号不变。');
     return;
   }
   try {
-    const result = await setNextDepositId(chatId, parsed.n);
+    if (!(await isUserOperator(msg.from.id, parsed.chatId))) {
+      await bot.sendMessage(chatId, '你不是该群组的操作员。');
+      return;
+    }
+    const result = await setNextDepositId(parsed.chatId, parsed.n);
     if (!result.ok) {
       await bot.sendMessage(chatId, `ID 必须大于当前最大入账/出款编号 ${result.max}。`);
       return;
     }
-    await bot.sendMessage(chatId, `已设置。下一笔入账/出款 ID 从 ${result.n} 开始。下发 ! 编号不变。`);
+    await bot.sendMessage(chatId, `已设置群组 ${parsed.chatId}。下一笔入账/出款 ID 从 ${result.n} 开始。下发 ! 编号不变。`);
   } catch (error) {
     console.error('Error in handleSetLedgerIdCommand:', error);
     await bot.sendMessage(chatId, '设置起始 ID 时出错。请稍后再试。');

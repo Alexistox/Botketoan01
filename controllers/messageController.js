@@ -737,11 +737,7 @@ const handleMessage = async (bot, msg, cache) => {
       }
       
       if (messageText === '/id' || messageText.startsWith('/id ') || messageText.startsWith('/id@')) {
-        if (await isUserOperator(userId, chatId)) {
-          await handleSetLedgerIdCommand(bot, msg);
-        } else {
-          await notifyNoOperator(bot, chatId, userId);
-        }
+        await handleSetLedgerIdCommand(bot, msg);
         return;
       }
 
