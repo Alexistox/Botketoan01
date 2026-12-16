@@ -5,7 +5,7 @@ const Config = require('../models/Config');
 const { formatSmart, formatRateValue, formatRateFactor, formatDepositRateSuffix, formatTelegramMessage, formatWithdrawRateMessage, formatSenderForReportMarkdown, isSingleNumber, isValidNumber, parseSpecialNumber, evaluateSpecialExpression, parsePlusAmountRateExpr, resolvePlusXyDefaults, resolveMinusXyDefaults, formatDateUS, formatTimeString, formatTimeShort, getUserNumberFormat, getGroupNumberFormat } = require('../utils/formatter');
 const { getDepositHistory, getPaymentHistory, getCardSummary } = require('./groupCommands');
 const { getButtonsStatus, getInlineKeyboard } = require('./userCommands');
-const { sendReportWithReveal } = require('../utils/reportStream');
+const { publishLiveReport, PAYMENT_PAGE_SIZE } = require('../utils/liveReport');
 const { takeNextDepositDisplayId, findDepositTransactionById } = require('../utils/ledgerIds');
 const { sendPrivateNotice } = require('../utils/ephemeralBotMessages');
 
@@ -120,10 +120,10 @@ const handlePlusCommand = async (bot, msg) => {
       const showButtons = await getButtonsStatus(chatId);
       const keyboard = showButtons ? await getInlineKeyboard(chatId) : null;
       
-      await sendReportWithReveal(bot, chatId, response, {
+      await publishLiveReport(bot, group, chatId, response, {
         parse_mode: 'HTML',
         reply_markup: keyboard
-      });
+      }, depositData);
       await maybeDeleteReplyTriggerMessage(bot, chatId, msg);
       return;
     }
@@ -285,10 +285,10 @@ const handlePlusCommand = async (bot, msg) => {
     const showButtons = await getButtonsStatus(chatId);
     const keyboard = showButtons ? await getInlineKeyboard(chatId) : null;
     
-    await sendReportWithReveal(bot, chatId, response, {
+    await publishLiveReport(bot, group, chatId, response, {
       parse_mode: 'HTML',
       reply_markup: keyboard
-    });
+    }, depositData);
     await maybeDeleteReplyTriggerMessage(bot, chatId, msg);
     
   } catch (error) {
@@ -524,10 +524,10 @@ const handleMinusCommand = async (bot, msg) => {
     const showButtons = await getButtonsStatus(chatId);
     const keyboard = showButtons ? await getInlineKeyboard(chatId) : null;
     
-    await sendReportWithReveal(bot, chatId, response, {
+    await publishLiveReport(bot, group, chatId, response, {
       parse_mode: 'HTML',
       reply_markup: keyboard
-    });
+    }, depositData);
     await maybeDeleteReplyTriggerMessage(bot, chatId, msg);
     
   } catch (error) {
@@ -722,10 +722,10 @@ const handlePercentCommand = async (bot, msg) => {
     const showButtons = await getButtonsStatus(chatId);
     const keyboard = showButtons ? await getInlineKeyboard(chatId) : null;
     
-    await sendReportWithReveal(bot, chatId, response, {
+    await publishLiveReport(bot, group, chatId, response, {
       parse_mode: 'HTML',
       reply_markup: keyboard
-    });
+    }, paymentData, PAYMENT_PAGE_SIZE, 'payment');
     await maybeDeleteReplyTriggerMessage(bot, chatId, msg);
     
   } catch (error) {
@@ -1008,10 +1008,10 @@ const handleSkipCommand = async (bot, msg) => {
       reply_markup: keyboard
     });
     
-    await sendReportWithReveal(bot, chatId, response, {
+    await publishLiveReport(bot, group, chatId, response, {
       parse_mode: 'HTML',
       reply_markup: keyboard
-    });
+    }, isPaymentId ? paymentData : depositData, isPaymentId ? PAYMENT_PAGE_SIZE : undefined, isPaymentId ? 'payment' : 'deposit');
     
   } catch (error) {
     console.error('Error in handleSkipCommand:', error);

@@ -67,14 +67,17 @@ async function sendReportWithReveal(bot, chatId, html, options = {}) {
   const reply_markup = options.reply_markup;
   const reply_to_message_id = options.reply_to_message_id;
 
-  await sendLongMarkdownMessage(bot, chatId, html, {
+  const messageIds = await sendLongMarkdownMessage(bot, chatId, html, {
     parse_mode,
     reply_markup,
     reply_to_message_id
   });
 
   const chunks = splitTelegramText(html || '', 3900);
-  return { mode: chunks.length > 1 ? 'chunked' : 'instant' };
+  return {
+    mode: chunks.length > 1 ? 'chunked' : 'instant',
+    messageIds: messageIds || []
+  };
 }
 
 module.exports = {

@@ -12,6 +12,7 @@ const {
 } = require('../utils/ledgerIds');
 const { isUserOperator } = require('../utils/permissions');
 const { sendLongMarkdownMessage } = require('../utils/telegramChunks');
+const { clearLiveReportPointer } = require('../utils/liveReport');
 
 /**
  * Xử lý lệnh clear (上课) - Reset các giá trị về 0
@@ -52,6 +53,7 @@ const handleClearCommand = async (bot, msg) => {
       group.lastClearDate = new Date();
       clearNextDepositId(group);
     }
+    clearLiveReportPointer(group);
     
     await group.save();
     
@@ -472,6 +474,7 @@ const handleDeleteCommand = async (bot, msg) => {
       group.lastClearDate = new Date();
       clearNextDepositId(group);
     }
+    clearLiveReportPointer(group);
     
     await group.save();
     

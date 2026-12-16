@@ -70,6 +70,20 @@ const GroupSchema = new mongoose.Schema({
     type: Number,
     default: null
   },
+  // message_id báo cáo đang mở. Giữ lại trước lệnh cùng loại khi vừa đủ trang.
+  liveReportMessageIds: {
+    type: [Number],
+    default: []
+  },
+  liveReportKept: {
+    type: Boolean,
+    default: false
+  },
+  // deposit = bảng +/-, payment = bảng %
+  liveReportKind: {
+    type: String,
+    default: null
+  },
   operators: {
     type: [{
       userId: String,
