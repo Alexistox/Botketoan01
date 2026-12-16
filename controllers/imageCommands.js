@@ -277,7 +277,7 @@ const handlePicModeReply = async (bot, msg, replyNumber) => {
 
     // Ảnh đơn hoặc cả album: mỗi ảnh một lệnh
     if (msg.reply_to_message.photo) {
-      const { listPicAlbumPhotos } = require('../utils/broadcastAlbum');
+      const { listPicAlbumPhotos, claimAlbumPicPhoto, releaseAlbumPicPhoto } = require('../utils/broadcastAlbum');
       const albumPhotos = await listPicAlbumPhotos(msg.reply_to_message);
       if (!albumPhotos.length) {
         await sendAndRegisterEphemeralError(bot, chatId, "❌ 无法获取图片文件信息.", { userId: msg.from.id });
@@ -286,9 +286,19 @@ const handlePicModeReply = async (bot, msg, replyNumber) => {
       }
       const stopTyping = startTyping(bot, chatId);
       let booked = 0;
+      let skippedDup = 0;
+      const albumKey = msg.reply_to_message.media_group_id
+        ? [chatId, msg.reply_to_message.media_group_id, msg.from && msg.from.id, action.digit, action.rateSuffix || ''].join(':')
+        : '';
       try {
         const { handlePlusCommand, handleMinusCommand, handlePercentCommand } = require('./transactionCommands');
         for (const item of albumPhotos) {
+          const claimKey = albumKey ? `${albumKey}:${item.messageId}` : '';
+          if (claimKey && !claimAlbumPicPhoto(claimKey)) {
+            skippedDup += 1;
+            continue;
+          }
+          let keepClaim = false;
           try {
             let amount = item.caption ? extractMoneyFromText(item.caption) : null;
             if (!amount || amount <= 0) {
@@ -298,6 +308,7 @@ const handlePicModeReply = async (bot, msg, replyNumber) => {
               amount = await extractMoneyAmountFromImage(Buffer.from(response.data));
             }
             if (!amount || amount <= 0) continue;
+            keepClaim = true;
             const fakeMsg = {
               ...msg,
               text: buildPicCommandText(action.digit, amount, action.rateSuffix),
@@ -321,14 +332,19 @@ const handlePicModeReply = async (bot, msg, replyNumber) => {
             }
             booked += 1;
           } catch (itemError) {
+            keepClaim = false;
             console.error('Pic album item failed:', item.messageId, itemError.message);
+          } finally {
+            if (claimKey && !keepClaim) releaseAlbumPicPhoto(claimKey);
           }
         }
       } finally {
         stopTyping();
       }
-      if (!booked) {
+      if (!booked && !skippedDup) {
         await sendAndRegisterEphemeralError(bot, chatId, "❌ 无法从该图片识别出金额信息。", { userId: msg.from.id });
+        await tryDeletePicTriggerMessage();
+      } else if (!booked) {
         await tryDeletePicTriggerMessage();
       }
       return;

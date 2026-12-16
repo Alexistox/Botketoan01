@@ -1,6 +1,8 @@
 const BroadcastMediaGroup = require('../models/BroadcastMediaGroup');
 
 const ALBUM_SETTLE_MS = 800;
+const ALBUM_PIC_CLAIM_MS = 20000;
+const albumPicClaims = new Map();
 
 function normalizeMessageIds(ids, fallbackId) {
   const set = new Set();
@@ -70,6 +72,23 @@ async function rememberMediaGroup(msg) {
   }
 }
 
+function releaseAlbumPicPhoto(key) {
+  if (key) albumPicClaims.delete(key);
+}
+
+function claimAlbumPicPhoto(key, now = Date.now()) {
+  if (!key) return true;
+  const prev = albumPicClaims.get(key);
+  if (prev != null && now - prev < ALBUM_PIC_CLAIM_MS) return false;
+  albumPicClaims.set(key, now);
+  if (albumPicClaims.size > 500) {
+    for (const [storedKey, seenAt] of albumPicClaims) {
+      if (now - seenAt >= ALBUM_PIC_CLAIM_MS) albumPicClaims.delete(storedKey);
+    }
+  }
+  return true;
+}
+
 async function listPicAlbumPhotos(message) {
   const direct = photoItemFromMessage(message);
   if (!message || !message.media_group_id || !message.chat) {
@@ -132,7 +151,10 @@ module.exports = {
   photoItemFromMessage,
   mergeAlbumPhotoItems,
   rememberMediaGroup,
+  claimAlbumPicPhoto,
+  releaseAlbumPicPhoto,
   listPicAlbumPhotos,
+  ALBUM_PIC_CLAIM_MS,
   resolveAlbumMessageIds,
   copyBroadcastMessages,
   ALBUM_SETTLE_MS

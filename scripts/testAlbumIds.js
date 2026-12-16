@@ -1,5 +1,5 @@
 const assert = require('assert');
-const { normalizeMessageIds, mergeAlbumPhotoItems } = require('../utils/broadcastAlbum');
+const { normalizeMessageIds, mergeAlbumPhotoItems, claimAlbumPicPhoto, ALBUM_PIC_CLAIM_MS } = require('../utils/broadcastAlbum');
 
 assert.deepStrictEqual(normalizeMessageIds([3, 1, 3], 2), [1, 2, 3]);
 assert.deepStrictEqual(normalizeMessageIds(undefined, 9), [9]);
@@ -17,4 +17,9 @@ const photos = mergeAlbumPhotoItems(
 assert.deepStrictEqual(photos.map((item) => item.messageId), [2, 3, 4]);
 assert.strictEqual(photos[0].caption, '20 000');
 assert.strictEqual(photos[1].fileId, 'c2');
+
+assert.strictEqual(claimAlbumPicPhoto('album:1', 1000), true);
+assert.strictEqual(claimAlbumPicPhoto('album:1', 1000 + ALBUM_PIC_CLAIM_MS - 1), false);
+assert.strictEqual(claimAlbumPicPhoto('album:2', 1000), true);
+assert.strictEqual(claimAlbumPicPhoto('album:1', 1000 + ALBUM_PIC_CLAIM_MS), true);
 console.log('album ids ok');
