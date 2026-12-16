@@ -274,44 +274,64 @@ const handlePicModeReply = async (bot, msg, replyNumber) => {
     }
     
     let moneyAmount = null;
-    
-    // Xử lý ảnh
+
+    // Ảnh đơn hoặc cả album: mỗi ảnh một lệnh
     if (msg.reply_to_message.photo) {
-      // Nếu ảnh có caption, thử extract từ caption trước (nhanh hơn)
-      if (msg.reply_to_message.caption) {
-        const processingMsg = await bot.sendMessage(chatId, "⏳ 正在识别图片标题中的金额…");
-        moneyAmount = extractMoneyFromText(msg.reply_to_message.caption);
-        bot.deleteMessage(chatId, processingMsg.message_id);
+      const { listPicAlbumPhotos } = require('../utils/broadcastAlbum');
+      const albumPhotos = await listPicAlbumPhotos(msg.reply_to_message);
+      if (!albumPhotos.length) {
+        await sendAndRegisterEphemeralError(bot, chatId, "❌ 无法获取图片文件信息.", { userId: msg.from.id });
+        await tryDeletePicTriggerMessage();
+        return;
       }
-      
-      // Nếu không tìm thấy số tiền trong caption, thử phân tích ảnh
-      if (!moneyAmount || moneyAmount <= 0) {
-        const stopTyping = startTyping(bot, chatId);
-
-        try {
-          // Lấy ảnh có độ phân giải cao nhất từ tin nhắn được reply
-          const photos = msg.reply_to_message.photo;
-          const photoFileId = photos[photos.length - 1].file_id;
-
-          // Lấy đường dẫn tải ảnh
-          const downloadUrl = await getDownloadLink(photoFileId, process.env.TELEGRAM_BOT_TOKEN);
-
-          if (!downloadUrl) {
-            await sendAndRegisterEphemeralError(bot, chatId, "❌ 无法获取图片文件信息.", { userId: msg.from.id });
-            await tryDeletePicTriggerMessage();
-            return;
+      const stopTyping = startTyping(bot, chatId);
+      let booked = 0;
+      try {
+        const { handlePlusCommand, handleMinusCommand, handlePercentCommand } = require('./transactionCommands');
+        for (const item of albumPhotos) {
+          try {
+            let amount = item.caption ? extractMoneyFromText(item.caption) : null;
+            if (!amount || amount <= 0) {
+              const downloadUrl = await getDownloadLink(item.fileId, process.env.TELEGRAM_BOT_TOKEN);
+              if (!downloadUrl) continue;
+              const response = await axios.get(downloadUrl, { responseType: 'arraybuffer' });
+              amount = await extractMoneyAmountFromImage(Buffer.from(response.data));
+            }
+            if (!amount || amount <= 0) continue;
+            const fakeMsg = {
+              ...msg,
+              text: buildPicCommandText(action.digit, amount, action.rateSuffix),
+              chat: { id: chatId },
+              from: msg.from,
+              message_id: item.messageId,
+              _deleteReplyTriggerMessageId: msg.message_id
+            };
+            switch (action.digit) {
+              case '1':
+                await handlePlusCommand(bot, fakeMsg);
+                break;
+              case '2':
+                await handlePercentCommand(bot, fakeMsg);
+                break;
+              case '3':
+                await handleMinusCommand(bot, fakeMsg);
+                break;
+              default:
+                break;
+            }
+            booked += 1;
+          } catch (itemError) {
+            console.error('Pic album item failed:', item.messageId, itemError.message);
           }
-
-          // Tải ảnh
-          const response = await axios.get(downloadUrl, { responseType: 'arraybuffer' });
-          const imageBuffer = Buffer.from(response.data);
-
-          // Trích xuất số tiền từ ảnh
-          moneyAmount = await extractMoneyAmountFromImage(imageBuffer);
-        } finally {
-          stopTyping();
         }
+      } finally {
+        stopTyping();
       }
+      if (!booked) {
+        await sendAndRegisterEphemeralError(bot, chatId, "❌ 无法从该图片识别出金额信息。", { userId: msg.from.id });
+        await tryDeletePicTriggerMessage();
+      }
+      return;
     }
     // Xử lý text
     else if (msg.reply_to_message.text) {

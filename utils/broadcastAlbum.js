@@ -12,13 +12,74 @@ function normalizeMessageIds(ids, fallbackId) {
   return [...set].sort((a, b) => a - b);
 }
 
+function photoItemFromMessage(message) {
+  if (!message || !Array.isArray(message.photo) || !message.photo.length || message.message_id == null) {
+    return null;
+  }
+  const fileId = message.photo[message.photo.length - 1].file_id;
+  if (!fileId) return null;
+  return {
+    messageId: Number(message.message_id),
+    fileId: String(fileId),
+    caption: typeof message.caption === 'string' ? message.caption : ''
+  };
+}
+
+function mergeAlbumPhotoItems(items, direct) {
+  const byId = new Map();
+  for (const item of items || []) {
+    const messageId = Number(item && item.messageId);
+    const fileId = item && item.fileId ? String(item.fileId) : '';
+    if (!Number.isInteger(messageId) || messageId <= 0 || !fileId) continue;
+    byId.set(messageId, {
+      messageId,
+      fileId,
+      caption: typeof item.caption === 'string' ? item.caption : ''
+    });
+  }
+  if (direct && direct.fileId && Number.isInteger(direct.messageId) && direct.messageId > 0) {
+    byId.set(direct.messageId, {
+      messageId: direct.messageId,
+      fileId: String(direct.fileId),
+      caption: typeof direct.caption === 'string' ? direct.caption : ''
+    });
+  }
+  return [...byId.values()].sort((a, b) => a.messageId - b.messageId);
+}
+
 async function rememberMediaGroup(msg) {
   if (!msg || !msg.media_group_id || !msg.chat || msg.message_id == null) return;
+  const messageId = Number(msg.message_id);
+  const photo = photoItemFromMessage(msg);
+  const filter = {
+    chatId: String(msg.chat.id),
+    mediaGroupId: String(msg.media_group_id)
+  };
   await BroadcastMediaGroup.updateOne(
-    { chatId: String(msg.chat.id), mediaGroupId: String(msg.media_group_id) },
-    { $addToSet: { messageIds: Number(msg.message_id) } },
+    filter,
+    { $addToSet: { messageIds: messageId } },
     { upsert: true }
   );
+  if (!photo) return;
+  const updated = await BroadcastMediaGroup.updateOne(
+    { ...filter, 'items.messageId': messageId },
+    { $set: { 'items.$.fileId': photo.fileId, 'items.$.caption': photo.caption } }
+  );
+  if (!updated.matchedCount) {
+    await BroadcastMediaGroup.updateOne(filter, { $push: { items: photo } });
+  }
+}
+
+async function listPicAlbumPhotos(message) {
+  const direct = photoItemFromMessage(message);
+  if (!message || !message.media_group_id || !message.chat) {
+    return direct ? [direct] : [];
+  }
+  const row = await BroadcastMediaGroup.findOne({
+    chatId: String(message.chat.id),
+    mediaGroupId: String(message.media_group_id)
+  }).lean();
+  return mergeAlbumPhotoItems(row && row.items, direct);
 }
 
 function sleep(ms) {
@@ -68,7 +129,10 @@ async function copyBroadcastMessages(bot, toChatId, fromChatId, messageIds) {
 
 module.exports = {
   normalizeMessageIds,
+  photoItemFromMessage,
+  mergeAlbumPhotoItems,
   rememberMediaGroup,
+  listPicAlbumPhotos,
   resolveAlbumMessageIds,
   copyBroadcastMessages,
   ALBUM_SETTLE_MS

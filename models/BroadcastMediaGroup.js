@@ -1,8 +1,14 @@
 const mongoose = require('mongoose');
 
+const albumItemSchema = new mongoose.Schema({
+  messageId: { type: Number, required: true },
+  fileId: { type: String, default: '' },
+  caption: { type: String, default: '' }
+}, { _id: false });
+
 /**
  * Các message_id của một album Telegram (cùng media_group_id) trong một chat.
- * Dùng khi /cs và /send cần gửi cả album kèm caption.
+ * items giữ file ảnh để /pic on gọi từng ảnh khi được reply.
  */
 const BroadcastMediaGroupSchema = new mongoose.Schema({
   chatId: {
@@ -15,6 +21,10 @@ const BroadcastMediaGroupSchema = new mongoose.Schema({
   },
   messageIds: {
     type: [Number],
+    default: []
+  },
+  items: {
+    type: [albumItemSchema],
     default: []
   }
 }, { timestamps: true });
