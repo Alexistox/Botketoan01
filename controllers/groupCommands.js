@@ -625,7 +625,7 @@ const handleSetLedgerIdCommand = async (bot, msg) => {
   const chatId = msg.chat.id;
   const parsed = parseLedgerIdStart(msg.text);
   if (!parsed.ok) {
-    await bot.sendMessage(chatId, '格式：/id -1001234567890 100\n先写群组 ID，再写起始编号。下一笔入账/出款 ID 从该数字开始。下发 ! 编号不变。');
+    await bot.sendMessage(chatId, '格式：/nid -1001234567890 100\n先写群组 ID，再写起始编号。下一笔入账/出款 ID 从该数字开始。下发 ! 编号不变。');
     return;
   }
   try {

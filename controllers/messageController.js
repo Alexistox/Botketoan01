@@ -736,7 +736,7 @@ const handleMessage = async (bot, msg, cache) => {
         return;
       }
       
-      if (messageText === '/id' || messageText.startsWith('/id ') || messageText.startsWith('/id@')) {
+      if (messageText === '/nid' || messageText.startsWith('/nid ') || messageText.startsWith('/nid@')) {
         await handleSetLedgerIdCommand(bot, msg);
         return;
       }

@@ -10,7 +10,7 @@ function normalizeGroupChatId(raw) {
 }
 
 function parseLedgerIdStart(text) {
-  const match = String(text || '').trim().match(/^\/id(?:@\w+)?\s+(-?\d+)\s+(\d+)\s*$/i);
+  const match = String(text || '').trim().match(/^\/nid(?:@\w+)?\s+(-?\d+)\s+(\d+)\s*$/i);
   if (!match) return { ok: false };
   const chatId = normalizeGroupChatId(match[1]);
   const n = Number(match[2]);

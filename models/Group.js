@@ -65,7 +65,7 @@ const GroupSchema = new mongoose.Schema({
     type: Date,
     default: Date.now
   },
-  // ID nhập/xuất tiếp theo sau /id n. null = đếm từ 1 như cũ. Không áp dụng cho ! của %.
+  // ID nhập/xuất tiếp theo sau /nid. null = đếm từ 1 như cũ. Không áp dụng cho ! của %.
   nextDepositId: {
     type: Number,
     default: null

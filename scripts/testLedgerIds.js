@@ -6,11 +6,12 @@ const {
   usesStoredDepositIds
 } = require('../utils/ledgerIds');
 
-assert.deepStrictEqual(parseLedgerIdStart('/id -100123 100'), { ok: true, chatId: '-100123', n: 100 });
-assert.deepStrictEqual(parseLedgerIdStart('/id@Bot 123 7'), { ok: true, chatId: '-100123', n: 7 });
-assert.strictEqual(parseLedgerIdStart('/id 100').ok, false);
-assert.strictEqual(parseLedgerIdStart('/id -100123').ok, false);
-assert.strictEqual(parseLedgerIdStart('/id -100123 0').ok, false);
+assert.deepStrictEqual(parseLedgerIdStart('/nid -100123 100'), { ok: true, chatId: '-100123', n: 100 });
+assert.deepStrictEqual(parseLedgerIdStart('/nid@Bot 123 7'), { ok: true, chatId: '-100123', n: 7 });
+assert.strictEqual(parseLedgerIdStart('/id -100123 100').ok, false);
+assert.strictEqual(parseLedgerIdStart('/nid 100').ok, false);
+assert.strictEqual(parseLedgerIdStart('/nid -100123').ok, false);
+assert.strictEqual(parseLedgerIdStart('/nid -100123 0').ok, false);
 
 assert.strictEqual(displayedDepositId({}, 0, 3), 3);
 assert.strictEqual(displayedDepositId({ displayId: 100 }, 0, 4), 100);
