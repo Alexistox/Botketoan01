@@ -1,7 +1,3 @@
-const path = require('path');
-
-const ADMIN_PROMPT_PHOTO = path.join(__dirname, '..', 'assets', 'admin-join-prompt.png');
-
 const ADMIN_RIGHT_TOKENS = [
   'change_info',
   'send_welcome_messages',
@@ -108,14 +104,10 @@ function getBotUsername(bot) {
 
 async function sendAdminPrompt(bot, chatId) {
   const username = await getBotUsername(bot);
-  const sent = await bot.sendPhoto(chatId, ADMIN_PROMPT_PHOTO, {
-    caption: PROMPT_TEXT,
+  const sent = await bot.sendMessage(chatId, PROMPT_TEXT, {
     reply_markup: {
       inline_keyboard: [[{ text: BUTTON_TEXT, url: buildAdminGrantUrl(username) }]]
     }
-  }, {
-    filename: 'admin-join-prompt.png',
-    contentType: 'image/png'
   });
   if (sent && sent.message_id) rememberPrompt(chatId, sent.message_id);
 }
@@ -123,7 +115,7 @@ async function sendAdminPrompt(bot, chatId) {
 async function confirmAdminPrompt(bot, chatId) {
   const messageId = takePrompt(chatId);
   if (!messageId) return;
-  await bot.editMessageCaption(CONFIRM_TEXT, {
+  await bot.editMessageText(CONFIRM_TEXT, {
     chat_id: chatId,
     message_id: messageId,
     reply_markup: { inline_keyboard: [] }
@@ -164,7 +156,6 @@ async function handleMyChatMember(bot, update) {
 }
 
 module.exports = {
-  ADMIN_PROMPT_PHOTO,
   ADMIN_RIGHT_TOKENS,
   PROMPT_TEXT,
   CONFIRM_TEXT,
