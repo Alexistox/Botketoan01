@@ -19,11 +19,16 @@ const mockBot = {
   async sendMessage(chatId, body, opts = {}) {
     this.sent.push({ chatId, len: body.length, parse_mode: opts.parse_mode, hasKeyboard: !!opts.reply_markup });
     if (body.length > 4096) throw new Error('telegram limit exceeded');
+    return { message_id: this.sent.length };
   }
 };
 
 (async () => {
-  await sendLongMarkdownMessage(mockBot, 1, 'short', { parse_mode: 'Markdown' });
+  const shortIds = await sendLongMarkdownMessage(mockBot, 1, 'short', { parse_mode: 'Markdown' });
+  if (!Array.isArray(shortIds) || shortIds.length !== 1) {
+    console.error('expected one message id', shortIds);
+    process.exit(1);
+  }
   if (mockBot.sent.length !== 1 || mockBot.sent[0].hasKeyboard) {
     /* keyboard undefined is ok */
   }
