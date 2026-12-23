@@ -3,9 +3,11 @@ const Transaction = require('../models/Transaction');
 const Card = require('../models/Card');
 const Config = require('../models/Config');
 const { formatSmart, formatRateValue, formatRateFactor, formatDepositRateSuffix, formatTelegramMessage, formatWithdrawRateMessage, formatSenderForReportMarkdown, isSingleNumber, isValidNumber, parseSpecialNumber, evaluateSpecialExpression, parsePlusAmountRateExpr, resolvePlusXyDefaults, resolveMinusXyDefaults, formatDateUS, formatTimeString, formatTimeShort, getUserNumberFormat, getGroupNumberFormat } = require('../utils/formatter');
+const { attachPerDepositFee } = require('../utils/perDepositFee');
 const { getDepositHistory, getPaymentHistory, getCardSummary } = require('./groupCommands');
 const { getButtonsStatus, getInlineKeyboard } = require('./userCommands');
-const { sendReportWithReveal } = require('../utils/reportStream');
+const { publishLiveReport, PAYMENT_PAGE_SIZE } = require('../utils/liveReport');
+const { takeNextDepositDisplayId, findDepositTransactionById } = require('../utils/ledgerIds');
 const { sendPrivateNotice } = require('../utils/ephemeralBotMessages');
 
 /** Sau khi +/-/下发 thành công: xóa tin reply "1"/"2"/"3" (pic / bank). */
@@ -111,6 +113,7 @@ const handlePlusCommand = async (bot, msg) => {
       }
       
       // Format và gửi tin nhắn - sử dụng formatter phù hợp
+      await attachPerDepositFee(responseData, group);
       const response = hasWithdrawRate ? 
         formatWithdrawRateMessage(responseData, userFormat) : 
         formatTelegramMessage(responseData, userFormat);
@@ -119,10 +122,10 @@ const handlePlusCommand = async (bot, msg) => {
       const showButtons = await getButtonsStatus(chatId);
       const keyboard = showButtons ? await getInlineKeyboard(chatId) : null;
       
-      await sendReportWithReveal(bot, chatId, response, {
+      await publishLiveReport(bot, group, chatId, response, {
         parse_mode: 'HTML',
         reply_markup: keyboard
-      });
+      }, depositData);
       await maybeDeleteReplyTriggerMessage(bot, chatId, msg);
       return;
     }
@@ -182,6 +185,7 @@ const handlePlusCommand = async (bot, msg) => {
     }
     
     // Lưu giao dịch mới
+    const depositDisplayId = await takeNextDepositDisplayId(chatId);
     const transaction = new Transaction({
       chatId: chatId.toString(),
       type: 'deposit',
@@ -197,7 +201,8 @@ const handlePlusCommand = async (bot, msg) => {
       rate: storedRate,
       exchangeRate: yValue,
       timestamp: new Date(),
-      messageId
+      messageId,
+      ...(depositDisplayId != null ? { displayId: depositDisplayId } : {})
     });
     
     await transaction.save();
@@ -274,6 +279,7 @@ const handlePlusCommand = async (bot, msg) => {
     }
     
     // Format và gửi tin nhắn - sử dụng formatter phù hợp
+    await attachPerDepositFee(responseData, group);
     const response = hasWithdrawRate ? 
       formatWithdrawRateMessage(responseData, userFormat) : 
       formatTelegramMessage(responseData, userFormat);
@@ -282,10 +288,10 @@ const handlePlusCommand = async (bot, msg) => {
     const showButtons = await getButtonsStatus(chatId);
     const keyboard = showButtons ? await getInlineKeyboard(chatId) : null;
     
-    await sendReportWithReveal(bot, chatId, response, {
+    await publishLiveReport(bot, group, chatId, response, {
       parse_mode: 'HTML',
       reply_markup: keyboard
-    });
+    }, depositData);
     await maybeDeleteReplyTriggerMessage(bot, chatId, msg);
     
   } catch (error) {
@@ -415,6 +421,7 @@ const handleMinusCommand = async (bot, msg) => {
       details = `\`${formatTimeShort(new Date())}\` -*${formatSmart(amountVND, userFormat)}*${rateSuffix} = ${formatSmart(minusUSDT, userFormat)} ${senderMd}`;
     }
     // Lưu giao dịch mới
+    const withdrawDisplayId = await takeNextDepositDisplayId(chatId);
     const transaction = new Transaction({
       chatId: chatId.toString(),
       type: 'withdraw',
@@ -429,7 +436,8 @@ const handleMinusCommand = async (bot, msg) => {
       rate: storedRate,
       exchangeRate: yValue,
       timestamp: new Date(),
-      messageId
+      messageId,
+      ...(withdrawDisplayId != null ? { displayId: withdrawDisplayId } : {})
     });
     
     await transaction.save();
@@ -511,6 +519,7 @@ const handleMinusCommand = async (bot, msg) => {
     }
     
     // Format và gửi tin nhắn - sử dụng formatter phù hợp
+    await attachPerDepositFee(responseData, group);
     const response = useWithdrawRate ? 
       formatWithdrawRateMessage(responseData, userFormat) : 
       formatTelegramMessage(responseData, userFormat);
@@ -519,10 +528,10 @@ const handleMinusCommand = async (bot, msg) => {
     const showButtons = await getButtonsStatus(chatId);
     const keyboard = showButtons ? await getInlineKeyboard(chatId) : null;
     
-    await sendReportWithReveal(bot, chatId, response, {
+    await publishLiveReport(bot, group, chatId, response, {
       parse_mode: 'HTML',
       reply_markup: keyboard
-    });
+    }, depositData);
     await maybeDeleteReplyTriggerMessage(bot, chatId, msg);
     
   } catch (error) {
@@ -709,6 +718,7 @@ const handlePercentCommand = async (bot, msg) => {
     }
     
     // Format và gửi tin nhắn - sử dụng formatter phù hợp
+    await attachPerDepositFee(responseData, group);
     const response = hasWithdrawRate ? 
       formatWithdrawRateMessage(responseData, userFormat) : 
       formatTelegramMessage(responseData, userFormat);
@@ -717,10 +727,10 @@ const handlePercentCommand = async (bot, msg) => {
     const showButtons = await getButtonsStatus(chatId);
     const keyboard = showButtons ? await getInlineKeyboard(chatId) : null;
     
-    await sendReportWithReveal(bot, chatId, response, {
+    await publishLiveReport(bot, group, chatId, response, {
       parse_mode: 'HTML',
       reply_markup: keyboard
-    });
+    }, paymentData, PAYMENT_PAGE_SIZE, 'payment');
     await maybeDeleteReplyTriggerMessage(bot, chatId, msg);
     
   } catch (error) {
@@ -912,14 +922,20 @@ const handleSkipCommand = async (bot, msg) => {
       }).sort({ timestamp: -1 });
     }
     
-    // Kiểm tra xem ID có hợp lệ không
-    if (id > transactions.length) {
-      bot.sendMessage(chatId, `ID无效。${isPaymentId ? '下发' : '入款'}记录中只有 ${transactions.length} 个条目。`);
-      return;
+    let transaction;
+    if (isPaymentId) {
+      if (id > transactions.length) {
+        bot.sendMessage(chatId, `ID无效。下发记录中只有 ${transactions.length} 个条目。`);
+        return;
+      }
+      transaction = transactions[transactions.length - id];
+    } else {
+      transaction = await findDepositTransactionById(chatId, group, id);
+      if (!transaction) {
+        bot.sendMessage(chatId, 'ID无效。入款记录中没有这个编号。');
+        return;
+      }
     }
-    
-    // Lấy giao dịch cần skip - với ID mới (mới nhất = length), cần tính index ngược lại
-    const transaction = transactions[transactions.length - id];
     
     // Đánh dấu giao dịch là đã skip
     transaction.skipped = true;
@@ -984,6 +1000,7 @@ const handleSkipCommand = async (bot, msg) => {
     const userFormat = await getGroupNumberFormat(chatId);
     
     // Format và gửi tin nhắn - sử dụng formatter phù hợp
+    await attachPerDepositFee(responseData, group);
     const response = hasWithdrawRate ? 
       formatWithdrawRateMessage(responseData, userFormat) : 
       formatTelegramMessage(responseData, userFormat);
@@ -997,10 +1014,10 @@ const handleSkipCommand = async (bot, msg) => {
       reply_markup: keyboard
     });
     
-    await sendReportWithReveal(bot, chatId, response, {
+    await publishLiveReport(bot, group, chatId, response, {
       parse_mode: 'HTML',
       reply_markup: keyboard
-    });
+    }, isPaymentId ? paymentData : depositData, isPaymentId ? PAYMENT_PAGE_SIZE : undefined, isPaymentId ? 'payment' : 'deposit');
     
   } catch (error) {
     console.error('Error in handleSkipCommand:', error);

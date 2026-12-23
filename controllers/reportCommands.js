@@ -189,8 +189,8 @@ const handleReportWebCommand = async (bot, msg, options = {}) => {
     group.reportTokenExpiry = new Date(timestamp + 24 * 60 * 60 * 1000);
     await group.save();
 
-    const { getBaseUrl } = require('../utils/serverUrl');
-    const baseUrl = getBaseUrl();
+    const { getReportBaseUrl } = require('../utils/serverUrl');
+    const baseUrl = getReportBaseUrl();
     const reportUrl = `${baseUrl}/report/${encodeURIComponent(reportChatId)}?token=${token}`;
 
     const transactionCount = await Transaction.countDocuments({

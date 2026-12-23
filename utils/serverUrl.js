@@ -16,4 +16,12 @@ function getBaseUrl() {
   return 'http://159.223.49.204:3001';
 }
 
-module.exports = { getBaseUrl };
+/** Domain riêng cho website /report; fallback về URL server chung. */
+function getReportBaseUrl() {
+  if (process.env.REPORT_BASE_URL) {
+    return process.env.REPORT_BASE_URL.replace(/\/$/, '');
+  }
+  return getBaseUrl();
+}
+
+module.exports = { getBaseUrl, getReportBaseUrl };

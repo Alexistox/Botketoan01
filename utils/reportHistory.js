@@ -42,6 +42,58 @@ function ledgerDateKey(date) {
   return d.toLocaleDateString('en-CA', { timeZone: LEDGER_TZ }); // YYYY-MM-DD
 }
 
+function normalizeReportDate(value) {
+  const text = String(value || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return '';
+  const [year, month, day] = text.split('-').map(Number);
+  const utc = new Date(Date.UTC(year, month - 1, day));
+  if (
+    utc.getUTCFullYear() !== year ||
+    utc.getUTCMonth() !== month - 1 ||
+    utc.getUTCDate() !== day
+  ) {
+    return '';
+  }
+  return text;
+}
+
+function resolveReportDateRange(fromRaw, toRaw) {
+  let from = normalizeReportDate(fromRaw);
+  let to = normalizeReportDate(toRaw);
+  const invalid = Boolean((String(fromRaw || '').trim() && !from) || (String(toRaw || '').trim() && !to));
+  if (from && to && from > to) {
+    const swapped = from;
+    from = to;
+    to = swapped;
+  }
+  return { from, to, invalid, active: Boolean(from || to) };
+}
+
+function transactionInDateRange(tx, from, to) {
+  if (!from && !to) return true;
+  const key = ledgerDateKey(tx && tx.timestamp);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) return false;
+  if (from && key < from) return false;
+  if (to && key > to) return false;
+  return true;
+}
+
+function applyReportDateRange(sessions, from, to) {
+  const ranged = Boolean(from || to);
+  return sessions
+    .map((session, index) => ({
+      ...session,
+      reportNumber: index + 1,
+      txs: ranged
+        ? session.txs.filter((tx) => transactionInDateRange(tx, from, to))
+        : session.txs
+    }))
+    .filter((session) => {
+      if (!ranged) return true;
+      return session.txs.some((tx) => ['deposit', 'withdraw', 'payment'].includes(tx.type));
+    });
+}
+
 function ledgerDateLabel(date) {
   const d = date instanceof Date ? date : new Date(date);
   if (Number.isNaN(d.getTime())) return '—';
@@ -123,10 +175,11 @@ function summarizeSession(session) {
   const withdraws = session.txs.filter((t) => t.type === 'withdraw');
   const payments = session.txs.filter((t) => t.type === 'payment');
   const depositVnd = deposits.reduce((s, t) => s + (Number(t.amount) || 0), 0);
-  const withdrawVnd = withdraws.reduce((s, t) => s + (Number(t.amount) || 0), 0);
-  const paidUsdt = payments.reduce((s, t) => s + (Number(t.usdtAmount) || 0), 0);
+  // Xuất lưu amount/usdtAmount âm; tổng xuất dùng trị tuyệt đối.
+  const withdrawVnd = withdraws.reduce((s, t) => s + Math.abs(Number(t.amount) || 0), 0);
+  const paidUsdt = payments.reduce((s, t) => s + Math.abs(Number(t.usdtAmount) || 0), 0);
   const depositUsdt = deposits.reduce((s, t) => s + (Number(t.usdtAmount) || 0), 0);
-  const withdrawUsdt = withdraws.reduce((s, t) => s + (Number(t.usdtAmount) || 0), 0);
+  const withdrawUsdt = withdraws.reduce((s, t) => s + Math.abs(Number(t.usdtAmount) || 0), 0);
   return {
     depositCount: deposits.length,
     withdrawCount: withdraws.length,
@@ -137,7 +190,8 @@ function summarizeSession(session) {
     withdrawUsdt,
     paidUsdt,
     netVnd: depositVnd - withdrawVnd,
-    shouldPayUsdt: depositUsdt - withdrawUsdt
+    shouldPayUsdt: depositUsdt - withdrawUsdt,
+    unpaidUsdt: depositUsdt - withdrawUsdt - paidUsdt
   };
 }
 
@@ -153,7 +207,7 @@ function buildOverviewTableHtml(sessionsNewestFirst, numberFormat) {
   let html =
     '<table border="1"><thead><tr>' +
     '<th>#</th><th>日期</th><th>上课开始</th><th>入账</th><th>出款</th><th>下发</th>' +
-    '<th>入账VND</th><th>已下发</th><th>应下发</th>' +
+    '<th>入账VND</th><th>入账USDT</th><th>出款VND</th><th>出款USDT</th><th>已下发</th><th>未下发</th>' +
     '</tr></thead><tbody>';
 
   sessionsNewestFirst.forEach((session, i) => {
@@ -168,8 +222,11 @@ function buildOverviewTableHtml(sessionsNewestFirst, numberFormat) {
       `<td>${s.withdrawCount}</td>` +
       `<td>${s.paymentCount}</td>` +
       `<td>${escapeHtml(formatSmart(s.depositVnd, numberFormat))}</td>` +
+      `<td>${escapeHtml(formatSmart(s.depositUsdt, numberFormat))}</td>` +
+      `<td>${escapeHtml(formatSmart(s.withdrawVnd, numberFormat))}</td>` +
+      `<td>${escapeHtml(formatSmart(s.withdrawUsdt, numberFormat))}</td>` +
       `<td>${escapeHtml(formatSmart(s.paidUsdt, numberFormat))}</td>` +
-      `<td>${escapeHtml(formatSmart(s.shouldPayUsdt, numberFormat))}</td>` +
+      `<td>${escapeHtml(formatSmart(s.unpaidUsdt, numberFormat))}</td>` +
       `</tr>`;
   });
 
@@ -191,8 +248,11 @@ function buildSessionDetailHtml(session, indexFromNewest, total, numberFormat) {
   let body =
     `<p><b>入账</b> ${s.depositCount}笔 / <b>出款</b> ${s.withdrawCount}笔 / <b>下发</b> ${s.paymentCount}笔<br>` +
     `入账VND: ${escapeHtml(formatSmart(s.depositVnd, numberFormat))} · ` +
-    `应下发: ${escapeHtml(formatSmart(s.shouldPayUsdt, numberFormat))} · ` +
-    `已下发: ${escapeHtml(formatSmart(s.paidUsdt, numberFormat))}</p>`;
+    `入账USDT: ${escapeHtml(formatSmart(s.depositUsdt, numberFormat))} · ` +
+    `出款VND: ${escapeHtml(formatSmart(s.withdrawVnd, numberFormat))} · ` +
+    `出款USDT: ${escapeHtml(formatSmart(s.withdrawUsdt, numberFormat))} · ` +
+    `已下发: ${escapeHtml(formatSmart(s.paidUsdt, numberFormat))} · ` +
+    `未下发: ${escapeHtml(formatSmart(s.unpaidUsdt, numberFormat))}</p>`;
 
   if (!sorted.length) {
     body += '<p><i>本场次无入账/下发记录</i></p>';
@@ -301,8 +361,11 @@ function buildHistoryPlainFallback(meta, sessionsOldestFirst) {
       `<b>${escapeHtml(sessionTitle(session, i, newestFirst.length))}</b>\n` +
       `入账${s.depositCount} / 出款${s.withdrawCount} / 下发${s.paymentCount}\n` +
       `入账VND ${escapeHtml(formatSmart(s.depositVnd, numberFormat))} · ` +
-      `应下发 ${escapeHtml(formatSmart(s.shouldPayUsdt, numberFormat))} · ` +
-      `已下发 ${escapeHtml(formatSmart(s.paidUsdt, numberFormat))}\n`;
+      `入账USDT ${escapeHtml(formatSmart(s.depositUsdt, numberFormat))} · ` +
+      `出款VND ${escapeHtml(formatSmart(s.withdrawVnd, numberFormat))} · ` +
+      `出款USDT ${escapeHtml(formatSmart(s.withdrawUsdt, numberFormat))} · ` +
+      `已下发 ${escapeHtml(formatSmart(s.paidUsdt, numberFormat))} · ` +
+      `未下发 ${escapeHtml(formatSmart(s.unpaidUsdt, numberFormat))}\n`;
 
     const moneyTxs = session.txs
       .filter((t) => ['deposit', 'withdraw', 'payment'].includes(t.type))
@@ -338,7 +401,7 @@ function buildHistoryExcelBuffer(meta, sessionsOldestFirst) {
   const wb = XLSX.utils.book_new();
 
   const overviewRows = [
-    ['#', '日期', '上课开始', '入账笔', '出款笔', '下发笔', '入账VND', '出款VND', '应下发USDT', '已下发USDT']
+    ['#', '日期', '上课开始', '入账笔', '出款笔', '下发笔', '入账VND', '出款VND', '出款USDT', '应下发USDT', '已下发USDT']
   ];
   newestFirst.forEach((session, i) => {
     const s = summarizeSession(session);
@@ -351,6 +414,7 @@ function buildHistoryExcelBuffer(meta, sessionsOldestFirst) {
       s.paymentCount,
       s.depositVnd,
       s.withdrawVnd,
+      s.withdrawUsdt,
       s.shouldPayUsdt,
       s.paidUsdt
     ]);
@@ -436,5 +500,8 @@ module.exports = {
   buildHistoryExcelBuffer,
   sendRichHtml,
   ledgerDateLabel,
-  formatCellTime
+  ledgerDateKey,
+  formatCellTime,
+  resolveReportDateRange,
+  applyReportDateRange
 };

@@ -4,6 +4,7 @@ const Card = require('../models/Card');
 const Config = require('../models/Config');
 const User = require('../models/User');
 const { formatSmart, formatRateValue, formatTelegramMessage, formatWithdrawRateMessage, parseSpecialNumber, evaluateSpecialExpression, isTrc20Address, formatDateUS, getUserNumberFormat, getGroupNumberFormat } = require('../utils/formatter');
+const { attachPerDepositFee } = require('../utils/perDepositFee');
 const { sendReportWithReveal } = require('../utils/reportStream');
 const { isUserOperator } = require('../utils/permissions');
 const { getDepositHistory, getPaymentHistory, getCardSummary } = require('./groupCommands');
@@ -307,6 +308,7 @@ const handleReportCommand = async (bot, replyChatId, senderName, userId = null, 
     const userFormat = await getGroupNumberFormat(reportChatId);
     
     // Format và gửi tin nhắn - sử dụng formatter phù hợp
+    await attachPerDepositFee(responseData, group);
     const response = hasWithdrawRate ? 
       formatWithdrawRateMessage(responseData, userFormat) : 
       formatTelegramMessage(responseData, userFormat);
@@ -359,6 +361,8 @@ const handleHelpCommand = async (bot, chatId) => {
 /d [费率]/[汇率] - 临时设置费率和汇率 (例: /d 2/14600)
 /d2 [出款费率]/[出款汇率] - 设置出款费率和汇率 (例: /d2 3/14800；也可 /d2 3 → 汇率=1)
 /d2 off - 关闭出款汇率费率显示
+/biusdt [金额] - 每笔出款费用 USDT (例: /biusdt 2；/biusdt -100... 2；/biusdt off)
+/bivnd [金额] - 每笔出款费用 VND，按 /d2 出款汇率折算 (例: /bivnd 50000；需先 /d2)
 或者 价格 费率/汇率
 或者 出款 费率/汇率 (例: 出款 3/14800 或 出款 3)
 设置费率 [数值] - 设置费率 (例: 设置费率2)
@@ -372,6 +376,8 @@ const handleHelpCommand = async (bot, chatId) => {
 上课 - 清空今日交易
 /delete [ID] - 删除交易记录
 /skip [ID] - 跳过某条交易
+在输入框输入 @本机器人 36 或 @本机器人 !2 查看该账单原始消息链接（仅本群操作员，不会发到群里）
+/nid [群组ID] [数字] - 指定群组的下一笔入账/出款 ID 从该数字开始，下发 ! 编号不变
 
 
 -------------------------
@@ -422,6 +428,7 @@ const handleHelpCommand = async (bot, chatId) => {
 -------------------------
 *群组广播（操作员）:*
 /g [代码] - 将当前群组加入指定集合
+/g [代码] [群组ID] [更多群组ID...] - 将一个或多个群组ID加入指定集合
 /glist - 查看所有群组集合（ID + 群名）
 /dg - 将当前群组从所有集合中移除
 /dg [群组ID] - 将该 ID 从所有集合中移除
@@ -503,6 +510,8 @@ const handleHelp2Command = async (bot, chatId) => {
 - \`/d <phí>/<tỷ giá>\` hoặc alias \`价格\`
 - \`/d2 <phí xuất>/<tỷ giá xuất>\` hoặc alias \`出款\` (thiếu y → y=1; vd \`出款 3\`)
 - \`/d2 off\`: tắt hiển thị phí/tỷ giá xuất
+- \`/biusdt <USDT>\`: phí mỗi bút (tính cả lệnh + và lệnh -), ví dụ \`/biusdt 2\`; thêm ID nhóm để sửa nhóm khác; \`/biusdt off\` để tắt
+- \`/bivnd <VND>\`: phí mỗi bút (tính cả lệnh + và lệnh -) bằng VND, đổi sang USDT theo tỷ giá xuất \`/d2\`; \`/bivnd off\` để tắt
 - \`上课\` / \`Start\` / \`开始新账单\`: reset phiên làm việc
 
 ━━━━━━━━━━━━━━━━━━
@@ -512,6 +521,8 @@ const handleHelp2Command = async (bot, chatId) => {
 - \`下发 <USDT> [mã thẻ]\` hoặc \`%...\`: đánh dấu đã chi
 - \`/delete <ID>\`: xóa giao dịch
 - \`/skip <ID>\` hoặc alias \`撤回 <ID>\`: bỏ qua giao dịch
+- Trong ô chat, gõ \`@tênbot 36\` hoặc \`@tênbot !2\` để xem link tin gốc của ID đó. Chỉ operator của nhóm thấy kết quả; chữ đang gõ không gửi vào nhóm. Nhiều nhóm thì gõ thêm mã nhóm, ví dụ \`@tênbot -100... 36\`.
+- \`/nid <id nhóm> <n>\`: giao dịch nhập/xuất tiếp theo của nhóm đó bắt đầu từ ID n; ID ! của % không đổi
 
 ━━━━━━━━━━━━━━━━━━
 *5) Thẻ ngân hàng (Operator)*
@@ -561,6 +572,7 @@ const handleHelp2Command = async (bot, chatId) => {
 ━━━━━━━━━━━━━━━━━━
 *11) 群组广播 / 已保存消息（操作员）*
 - \`/g <代码>\`: 将当前群组加入指定集合
+- \`/g <代码> <群组ID> [更多群组ID...]\`: 将一个或多个群组ID加入指定集合（空格或逗号分隔，私聊可用）
 - \`/glist\`: 查看所有群组集合（ID + 群名）
 - \`/dg\`: 将当前群组从所有集合中移除
 - \`/dg <群组ID>\`: 将该 ID 从所有集合中移除

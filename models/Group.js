@@ -65,6 +65,25 @@ const GroupSchema = new mongoose.Schema({
     type: Date,
     default: Date.now
   },
+  // ID nhập/xuất tiếp theo sau /nid. null = đếm từ 1 như cũ. Không áp dụng cho ! của %.
+  nextDepositId: {
+    type: Number,
+    default: null
+  },
+  // message_id báo cáo đang mở. Giữ lại trước lệnh cùng loại khi vừa đủ trang.
+  liveReportMessageIds: {
+    type: [Number],
+    default: []
+  },
+  liveReportKept: {
+    type: Boolean,
+    default: false
+  },
+  // deposit = bảng +/-, payment = bảng %
+  liveReportKind: {
+    type: String,
+    default: null
+  },
   operators: {
     type: [{
       userId: String,
@@ -86,6 +105,16 @@ const GroupSchema = new mongoose.Schema({
   },
   ownerId: {
     type: String,
+    default: null
+  },
+  // Phí mỗi bút, tính cả + và - (/biusdt hoặc /bivnd). null = tắt.
+  perDepositFeeAmount: {
+    type: Number,
+    default: null
+  },
+  perDepositFeeCurrency: {
+    type: String,
+    enum: ['USDT', 'VND', null],
     default: null
   }
 }, { timestamps: true });

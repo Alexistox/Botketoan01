@@ -1075,6 +1075,54 @@ const insertNewestMarkerAfterTime = (details, marker) => {
  * @param {String} numberFormat - Định dạng số ('default' hoặc 'formatted')
  * @returns {String} - Chuỗi HTML đã định dạng
  */
+
+function perDepositFeeActive(jsonData) {
+  return !!(jsonData && jsonData.perDepositFeeAmount > 0 && jsonData.perDepositFeeCurrency);
+}
+
+function depositBillCount(jsonData) {
+  if (perDepositFeeActive(jsonData) && jsonData.perDepositFeeCount != null) {
+    return Number(jsonData.perDepositFeeCount) || 0;
+  }
+  if (jsonData.depositData && jsonData.depositData.entries && jsonData.depositData.entries.length > 0) {
+    return jsonData.depositData.totalCount || jsonData.depositData.entries.length;
+  }
+  return 0;
+}
+
+function formatFeeNumber(num, numberFormat) {
+  const text = formatSmart(num, numberFormat);
+  if (!String(text).includes('.')) return text;
+  return String(text).replace(/0+$/, '').replace(/\.$/, '');
+}
+
+function depositFeeSuffix(jsonData, numberFormat) {
+  if (!perDepositFeeActive(jsonData)) return '';
+  const count = depositBillCount(jsonData);
+  const amount = Number(jsonData.perDepositFeeAmount) || 0;
+  const product = amount * count;
+  const amountText = escapeHtml(formatFeeNumber(amount, numberFormat));
+  const productText = escapeHtml(formatFeeNumber(product, numberFormat));
+  if (jsonData.perDepositFeeBlocked) {
+    return `: ${amountText}*${count} = ${productText} VND（请先设置 /d2）`;
+  }
+  if (jsonData.perDepositFeeCurrency === 'VND') {
+    const usdtText = escapeHtml(formatFeeNumber(Number(jsonData.perDepositFeeTotalUsdt) || 0, numberFormat));
+    return `: ${amountText}*${count} = ${productText} VND = ${usdtText}u`;
+  }
+  return `: ${amountText}*${count} = ${productText}u`;
+}
+
+function depositHeaderEnd(jsonData, numberFormat) {
+  const fee = depositFeeSuffix(jsonData, numberFormat);
+  return fee || ':';
+}
+
+function feeDeductionUsdt(jsonData) {
+  if (!perDepositFeeActive(jsonData) || jsonData.perDepositFeeBlocked) return 0;
+  return Number(jsonData.perDepositFeeTotalUsdt) || 0;
+}
+
 const formatTelegramMessage = (jsonData, numberFormat = 'formatted') => {
   let output = '';
 
@@ -1082,8 +1130,8 @@ const formatTelegramMessage = (jsonData, numberFormat = 'formatted') => {
   const dateHtml = formatTelegramDateTimeHtml(currentDate, 'd', formatDateUS(currentDate));
 
   if (jsonData.depositData && jsonData.depositData.entries && jsonData.depositData.entries.length > 0) {
-    const depositCount = jsonData.depositData.totalCount || jsonData.depositData.entries.length;
-    output += `${dateHtml} <b>已入账</b> (${depositCount}笔):\n`;
+    const depositCount = depositBillCount(jsonData);
+    output += `${dateHtml} <b>已入账</b> (${depositCount}笔)${depositHeaderEnd(jsonData, numberFormat)}\n`;
 
     jsonData.depositData.entries.forEach((entry, index) => {
       if (!(entry.messageId && entry.chatLink)) return;
@@ -1092,7 +1140,7 @@ const formatTelegramMessage = (jsonData, numberFormat = 'formatted') => {
     });
     output += '\n';
   } else {
-    output += `${dateHtml} <b>已入账</b>(0笔):\n\n`;
+    output += `${dateHtml} <b>已入账</b>(${depositBillCount(jsonData)}笔)${depositHeaderEnd(jsonData, numberFormat)}\n\n`;
   }
 
   if (jsonData.paymentData && jsonData.paymentData.entries && jsonData.paymentData.entries.length > 0) {
@@ -1109,7 +1157,10 @@ const formatTelegramMessage = (jsonData, numberFormat = 'formatted') => {
     output += '<b>已下发</b>(0笔):\n\n';
   }
 
-  output += `总入款💰: ${escapeHtml(formatSmart(coerceReportNumber(jsonData.totalAmount), numberFormat))}\n`;
+  const totalVnd = coerceReportNumber(jsonData.totalAmount);
+  const totalUsdt = coerceReportNumber(jsonData.totalUSDT);
+  const currencyUnit = escapeHtml(jsonData.currencyUnit || 'USDT');
+  output += `总入款💰: ${escapeHtml(formatSmart(totalVnd, numberFormat))}|  ${escapeHtml(formatSmart(totalUsdt, numberFormat))}  ${currencyUnit}\n`;
   const rateInfo = `费率： ${escapeHtml(String(jsonData.rate))}\n汇率： ${escapeHtml(String(jsonData.exchangeRate))}\n`;
 
   let rateInfoWithExample = rateInfo;
@@ -1119,9 +1170,15 @@ const formatTelegramMessage = (jsonData, numberFormat = 'formatted') => {
 
   output += `${rateInfoWithExample}\n`;
 
-  output += `应下发 : ${escapeHtml(formatSmart(coerceReportNumber(jsonData.totalUSDT), numberFormat))}  ${escapeHtml(jsonData.currencyUnit || 'USDT')}\n`;
-  output += `已下发 : ${escapeHtml(formatSmart(coerceReportNumber(jsonData.paidUSDT), numberFormat))}  ${escapeHtml(jsonData.currencyUnit || 'USDT')}\n`;
-  output += `未下发 : ${escapeHtml(formatSmart(coerceReportNumber(jsonData.remainingUSDT), numberFormat))}  ${escapeHtml(jsonData.currencyUnit || 'USDT')}`;
+  const simpleShouldPay = coerceReportNumber(jsonData.totalUSDT) - feeDeductionUsdt(jsonData);
+  const simplePaid = coerceReportNumber(jsonData.paidUSDT);
+  const simpleUnpaid = perDepositFeeActive(jsonData) && !jsonData.perDepositFeeBlocked
+    ? simpleShouldPay - simplePaid
+    : coerceReportNumber(jsonData.remainingUSDT);
+
+  output += `应下发 : ${escapeHtml(formatSmart(simpleShouldPay, numberFormat))}  ${escapeHtml(jsonData.currencyUnit || 'USDT')}\n`;
+  output += `已下发 : ${escapeHtml(formatSmart(simplePaid, numberFormat))}  ${escapeHtml(jsonData.currencyUnit || 'USDT')}\n`;
+  output += `未下发 : ${escapeHtml(formatSmart(simpleUnpaid, numberFormat))}  ${escapeHtml(jsonData.currencyUnit || 'USDT')}`;
 
   if (jsonData.cards && jsonData.cards.length > 0) {
     output += `\n卡额度 💳:\n${jsonData.cards.map((c) => escapeHtml(String(c))).join('\n')}`;
@@ -1140,8 +1197,8 @@ const formatWithdrawRateMessage = (jsonData, numberFormat = 'formatted') => {
   const dateHtml = formatTelegramDateTimeHtml(currentDate, 'd', formatDateUS(currentDate));
 
   if (jsonData.depositData && jsonData.depositData.entries && jsonData.depositData.entries.length > 0) {
-    const depositCount = jsonData.depositData.totalCount || jsonData.depositData.entries.length;
-    output += `${dateHtml} <b>已入账</b> (${depositCount}笔):\n`;
+    const depositCount = depositBillCount(jsonData);
+    output += `${dateHtml} <b>已入账</b> (${depositCount}笔)${depositHeaderEnd(jsonData, numberFormat)}\n`;
 
     jsonData.depositData.entries.forEach((entry, index) => {
       if (!(entry.messageId && entry.chatLink)) return;
@@ -1150,7 +1207,7 @@ const formatWithdrawRateMessage = (jsonData, numberFormat = 'formatted') => {
     });
     output += '\n';
   } else {
-    output += `${dateHtml} <b>已入账</b>(0笔):\n\n`;
+    output += `${dateHtml} <b>已入账</b>(${depositBillCount(jsonData)}笔)${depositHeaderEnd(jsonData, numberFormat)}\n\n`;
   }
 
   if (jsonData.paymentData && jsonData.paymentData.entries && jsonData.paymentData.entries.length > 0) {
@@ -1188,7 +1245,7 @@ const formatWithdrawRateMessage = (jsonData, numberFormat = 'formatted') => {
   const totalDepositUSDT = coerceReportNumber(jsonData.totalDepositUSDT);
   const totalWithdrawUSDT = coerceReportNumber(jsonData.totalWithdrawUSDT);
   const paidUSDT = coerceReportNumber(jsonData.paidUSDT);
-  const shouldPayUSDT = totalDepositUSDT - totalWithdrawUSDT;
+  const shouldPayUSDT = totalDepositUSDT - totalWithdrawUSDT - feeDeductionUsdt(jsonData);
   const unpaidUSDT = shouldPayUSDT - paidUSDT;
 
   output += `\n应下发 : ${escapeHtml(formatSmart(shouldPayUSDT, numberFormat))}  ${escapeHtml(jsonData.currencyUnit || 'USDT')}\n`;

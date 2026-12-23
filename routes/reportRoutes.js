@@ -4,7 +4,9 @@ const Transaction = require('../models/Transaction');
 const Group = require('../models/Group');
 const Config = require('../models/Config');
 const { getGroupNumberFormat } = require('../utils/formatter');
+const { resolveReportDisplayName } = require('../utils/reportDisplayName');
 const { generateReportDashboardHTML } = require('./reportDashboardHtml');
+const { resolveReportDateRange } = require('../utils/reportHistory');
 
 function deniedPage(title, message) {
   return `<!DOCTYPE html>
@@ -48,9 +50,16 @@ router.get('/report/:chatId', async (req, res) => {
     const currencyUnit = configCurrency ? configCurrency.value : 'USDT';
     const numberFormat = await getGroupNumberFormat(chatId);
 
+    const displayName = await resolveReportDisplayName(group, chatId);
+    const range = resolveReportDateRange(req.query.from, req.query.to);
     const html = generateReportDashboardHTML(transactions, chatId, {
       currencyUnit,
-      numberFormat
+      numberFormat,
+      displayName,
+      token,
+      from: range.from,
+      to: range.to,
+      rangeInvalid: range.invalid
     });
     res.send(html);
   } catch (error) {

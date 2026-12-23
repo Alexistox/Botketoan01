@@ -56,6 +56,11 @@ const {
 } = require('./reportCommands');
 
 const {
+  isFeeCommand,
+  handlePerDepositFeeCommand
+} = require('./feeCommands');
+
+const {
   handleMessageLogsCommand
 } = require('./messageLogCommands');
 
@@ -736,6 +741,11 @@ const handleMessage = async (bot, msg, cache) => {
         return;
       }
       
+      if (messageText === '/nid' || messageText.startsWith('/nid ') || messageText.startsWith('/nid@')) {
+        await handleSetLedgerIdCommand(bot, msg);
+        return;
+      }
+
       if (messageText.startsWith('/skip ')) {
         // Kiểm tra quyền Operator
         if (await isUserOperator(userId, chatId)) {
@@ -756,6 +766,11 @@ const handleMessage = async (bot, msg, cache) => {
         return;
       }
       
+      if (isFeeCommand(messageText)) {
+        await handlePerDepositFeeCommand(bot, msg);
+        return;
+      }
+
       if (messageText.startsWith('/d2 ')) {
         // Kiểm tra quyền Operator
         if (await isUserOperator(userId, chatId)) {
@@ -1134,6 +1149,7 @@ const sendWelcomeMessage = async (bot, chatId, member) => {
 // Phần còn lại của file sẽ import các controller khác
 const { 
   handleClearCommand,
+  handleSetLedgerIdCommand,
   handleRateCommand,
   handleExchangeRateCommand,
   handleDualRateCommand,
