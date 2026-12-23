@@ -37,6 +37,45 @@ function isNumericChatId(s) {
   return /^-?\d+$/.test(String(s).trim());
 }
 
+const G_USAGE =
+  '用法：/g <代码>\n或：/g <代码> <群组ID> [更多群组ID...]\n群组ID可用空格或逗号分隔。';
+
+/**
+ * /g <tag>
+ * /g <tag> <id>
+ * /g <tag> <id1> <id2> ...
+ * /g <tag> <id1>,<id2>,...
+ * @returns {{ ok: true, tag: string, chatIds: string[] } | { ok: false, error: 'missing_tag' | 'invalid_ids', tag?: string, invalid?: string[] }}
+ */
+function parseBroadcastGCommand(source) {
+  const parts = String(source || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length < 2) {
+    return { ok: false, error: 'missing_tag' };
+  }
+  const tag = parts[1].toLowerCase();
+  if (!tag) {
+    return { ok: false, error: 'missing_tag' };
+  }
+  const tokens = [];
+  for (const part of parts.slice(2)) {
+    for (const piece of String(part).split(',')) {
+      const token = piece.trim();
+      if (token) tokens.push(token);
+    }
+  }
+  if (!tokens.length) {
+    return { ok: true, tag, chatIds: [] };
+  }
+  const invalid = tokens.filter((token) => !isNumericChatId(token));
+  if (invalid.length) {
+    return { ok: false, error: 'invalid_ids', tag, invalid };
+  }
+  return { ok: true, tag, chatIds: [...new Set(tokens)] };
+}
+
 async function removeEmptyGroupSets() {
   await BroadcastGroupSet.deleteMany({ chatIds: { $size: 0 } });
 }
@@ -140,25 +179,54 @@ const handleBroadcastCm = async (bot, msg) => {
 
 /**
  * /g <tag> — thêm nhóm hiện tại vào tập
+ * /g <tag> <id> [id...] — thêm một hoặc nhiều id nhóm vào tập
  */
 const handleBroadcastG = async (bot, msg) => {
   const source = commandSource(msg);
-  const tag = argsAfterCommand(source).toLowerCase();
-  if (!tag) {
-    await bot.sendMessage(msg.chat.id, '缺少群组代码。用法：/g <代码>');
+  const parsed = parseBroadcastGCommand(source);
+  if (!parsed.ok) {
+    if (parsed.error === 'invalid_ids') {
+      await bot.sendMessage(
+        msg.chat.id,
+        `群组ID无效：${parsed.invalid.join(', ')}。\n${G_USAGE}`
+      );
+      return;
+    }
+    await bot.sendMessage(msg.chat.id, `缺少群组代码。${G_USAGE}`);
     return;
   }
-  if (msg.chat.type === 'private') {
-    await bot.sendMessage(msg.chat.id, '命令 /g 只能在群组或超级群组中使用。');
-    return;
+
+  const { tag, chatIds } = parsed;
+  let idsToAdd = chatIds;
+  if (!idsToAdd.length) {
+    if (msg.chat.type === 'private') {
+      await bot.sendMessage(
+        msg.chat.id,
+        `私聊中请填写群组ID。${G_USAGE}`
+      );
+      return;
+    }
+    idsToAdd = [msg.chat.id.toString()];
   }
-  const chatIdStr = msg.chat.id.toString();
+
   await BroadcastGroupSet.findOneAndUpdate(
     { tag },
-    { $setOnInsert: { tag }, $addToSet: { chatIds: chatIdStr } },
+    { $setOnInsert: { tag }, $addToSet: { chatIds: { $each: idsToAdd } } },
     { upsert: true, new: true }
   );
-  await bot.sendMessage(msg.chat.id, `已将本群加入集合 "${tag}"。`);
+
+  if (!chatIds.length) {
+    await bot.sendMessage(msg.chat.id, `已将本群加入集合 "${tag}"。`);
+    return;
+  }
+  if (idsToAdd.length === 1) {
+    await bot.sendMessage(msg.chat.id, `已将群组 ${idsToAdd[0]} 加入集合 "${tag}"。`);
+    return;
+  }
+  await bot.sendMessage(
+    msg.chat.id,
+    `已将 ${idsToAdd.length} 个群组加入集合 "${tag}"：\n${idsToAdd.join('\n')}`
+  );
 };
 
 /**
@@ -167,7 +235,7 @@ const handleBroadcastG = async (bot, msg) => {
 const handleBroadcastGlist = async (bot, msg) => {
   const sets = await BroadcastGroupSet.find().sort({ tag: 1 }).lean();
   if (!sets.length) {
-    await bot.sendMessage(msg.chat.id, '暂无群组集合。请在群组中使用 /g <代码> 添加。');
+    await bot.sendMessage(msg.chat.id, '暂无群组集合。请使用 /g <代码> 或 /g <代码> <群组ID> 添加。');
     return;
   }
   const allIds = sets.flatMap((s) => s.chatIds);
@@ -230,7 +298,7 @@ async function resolveBroadcastTargets(target) {
     if (!set.chatIds.length) {
       return {
         ok: false,
-        message: `集合 "${tag}" 中还没有群组。请在需要接收消息的每个群组中使用 /g ${tag}。`
+        message: `集合 "${tag}" 中还没有群组。请在需要接收消息的每个群组中使用 /g ${tag}，或使用 /g ${tag} <群组ID>。`
       };
     }
     return { ok: true, targets: [...set.chatIds] };
@@ -240,7 +308,7 @@ async function resolveBroadcastTargets(target) {
   }
   return {
     ok: false,
-    message: `未找到集合 "${tag}"。请先在群组中使用 /g ${tag}，或填写正确的 Telegram 群组 ID（一般为负数，格式如 -100...）。`
+    message: `未找到集合 "${tag}"。请先使用 /g ${tag} 或 /g ${tag} <群组ID>，或填写正确的 Telegram 群组 ID（一般为负数，格式如 -100...）。`
   };
 }
 
@@ -745,6 +813,7 @@ const handleBroadcastDs = async (bot, msg) => {
 
 module.exports = {
   isCmCommandSource,
+  parseBroadcastGCommand,
   handleBroadcastCm,
   handleBroadcastG,
   handleBroadcastGlist,
