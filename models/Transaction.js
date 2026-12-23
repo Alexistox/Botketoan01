@@ -63,6 +63,11 @@ const TransactionSchema = new mongoose.Schema({
     type: String,
     default: null
   },
+  // ID hiển thị trên báo cáo nhập/xuất khi phiên đã gán số riêng. null = đếm vị trí như cũ.
+  displayId: {
+    type: Number,
+    default: null
+  },
   skipped: {
     type: Boolean,
     default: false

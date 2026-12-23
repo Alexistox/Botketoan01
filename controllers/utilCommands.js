@@ -372,6 +372,7 @@ const handleHelpCommand = async (bot, chatId) => {
 上课 - 清空今日交易
 /delete [ID] - 删除交易记录
 /skip [ID] - 跳过某条交易
+在输入框输入 @本机器人 36 或 @本机器人 !2 查看该账单原始消息链接（仅本群操作员，不会发到群里）
 
 
 -------------------------
@@ -513,6 +514,7 @@ const handleHelp2Command = async (bot, chatId) => {
 - \`下发 <USDT> [mã thẻ]\` hoặc \`%...\`: đánh dấu đã chi
 - \`/delete <ID>\`: xóa giao dịch
 - \`/skip <ID>\` hoặc alias \`撤回 <ID>\`: bỏ qua giao dịch
+- Trong ô chat, gõ \`@tênbot 36\` hoặc \`@tênbot !2\` để xem link tin gốc của ID đó. Chỉ operator của nhóm thấy kết quả; chữ đang gõ không gửi vào nhóm. Nhiều nhóm thì gõ thêm mã nhóm, ví dụ \`@tênbot -100... 36\`.
 
 ━━━━━━━━━━━━━━━━━━
 *5) Thẻ ngân hàng (Operator)*
