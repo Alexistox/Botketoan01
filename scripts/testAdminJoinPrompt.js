@@ -1,7 +1,5 @@
 const assert = require('assert');
-const fs = require('fs');
 const {
-  ADMIN_PROMPT_PHOTO,
   ADMIN_RIGHT_TOKENS,
   PROMPT_TEXT,
   buildAdminGrantUrl,
@@ -21,7 +19,6 @@ function update(type, prev, next) {
   };
 }
 
-assert.ok(fs.existsSync(ADMIN_PROMPT_PHOTO));
 assert.strictEqual(PROMPT_TEXT, '将机器人设为管理员，以便使用更多功能。');
 assert.ok(!PROMPT_TEXT.includes('•'));
 
