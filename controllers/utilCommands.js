@@ -372,6 +372,7 @@ const handleHelpCommand = async (bot, chatId) => {
 上课 - 清空今日交易
 /delete [ID] - 删除交易记录
 /skip [ID] - 跳过某条交易
+/nid [群组ID] [数字] - 指定群组的下一笔入账/出款 ID 从该数字开始，下发 ! 编号不变
 
 
 -------------------------
@@ -513,6 +514,7 @@ const handleHelp2Command = async (bot, chatId) => {
 - \`下发 <USDT> [mã thẻ]\` hoặc \`%...\`: đánh dấu đã chi
 - \`/delete <ID>\`: xóa giao dịch
 - \`/skip <ID>\` hoặc alias \`撤回 <ID>\`: bỏ qua giao dịch
+- \`/nid <id nhóm> <n>\`: giao dịch nhập/xuất tiếp theo của nhóm đó bắt đầu từ ID n; ID ! của % không đổi
 
 ━━━━━━━━━━━━━━━━━━
 *5) Thẻ ngân hàng (Operator)*
