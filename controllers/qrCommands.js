@@ -35,8 +35,11 @@ const handleQrToggleCommand = async (bot, msg) => {
   }
 };
 
-// Bản nhớ đệm để khỏi đọc DB mỗi tin; MongoDB mới là nơi lưu thật
+// Bản nhớ đệm để khỏi đọc DB mỗi tin; MongoDB mới là nơi lưu thật.
+// Chỉ nhớ 10 giây vì web quản trị cũng đổi được cài đặt này.
+const QR_MODE_TTL_MS = 10 * 1000;
 const qrModeStorage = new Map();
+const rememberQrMode = (chatId, enabled) => qrModeStorage.set(chatId, { enabled, at: Date.now() });
 
 /** Nhóm vừa đổi ID: đọc lại từ MongoDB ở lần sau. */
 const forgetQrMode = (chatId) => qrModeStorage.delete(Number(chatId));
@@ -45,17 +48,18 @@ const forgetQrMode = (chatId) => qrModeStorage.delete(Number(chatId));
 const setQrMode = async (chatId, enabled) => {
   const Config = require('../models/Config');
   await Config.findOneAndUpdate({ key: `QR_MODE_${chatId}` }, { $set: { value: String(enabled) } }, { upsert: true, new: true });
-  qrModeStorage.set(chatId, enabled);
+  rememberQrMode(chatId, enabled);
 };
 
 /**
  * Kiểm tra xem QR mode có được bật không
  */
 const isQrModeEnabled = async (chatId) => {
+  const remembered = qrModeStorage.get(chatId);
   try {
     // First check in-memory storage
-    if (qrModeStorage.has(chatId)) {
-      return qrModeStorage.get(chatId);
+    if (remembered && Date.now() - remembered.at < QR_MODE_TTL_MS) {
+      return remembered.enabled;
     }
     
     // Fallback to database with timeout
@@ -66,11 +70,11 @@ const isQrModeEnabled = async (chatId) => {
     ]);
     
     const isEnabled = qrConfig ? qrConfig.value === 'true' : false;
-    qrModeStorage.set(chatId, isEnabled);
+    rememberQrMode(chatId, isEnabled);
     return isEnabled;
   } catch (error) {
     console.error('Error checking QR mode:', error.message);
-    return false;
+    return remembered ? remembered.enabled : false;
   }
 };
 
