@@ -61,6 +61,11 @@ const {
 } = require('./feeCommands');
 
 const {
+  isProfitCommand,
+  handleProfitCommand
+} = require('./profitCommands');
+
+const {
   handleMessageLogsCommand
 } = require('./messageLogCommands');
 
@@ -768,6 +773,11 @@ const handleMessage = async (bot, msg, cache) => {
       
       if (isFeeCommand(messageText)) {
         await handlePerDepositFeeCommand(bot, msg);
+        return;
+      }
+
+      if (isProfitCommand(messageText)) {
+        await handleProfitCommand(bot, msg);
         return;
       }
 

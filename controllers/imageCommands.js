@@ -3,7 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const { extractBankInfoFromImage, extractMoneyAmountFromImage } = require('../utils/openai');
 const { getDownloadLink } = require('../utils/telegramUtils');
-const { extractMoneyFromText, extractMoneyFromBankNotification } = require('../utils/textParser');
+const { extractMoneyFromText, extractTransactionAmount } = require('../utils/textParser');
 const {
   sendAndRegisterEphemeralError
 } = require('../utils/ephemeralBotMessages');
@@ -154,10 +154,7 @@ const handleBankNotificationReply = async (bot, msg) => {
     const processingMsg = await bot.sendMessage(chatId, "⏳ 正在识别银行通知中的金额…");
     
     // Trích xuất số tiền (ưu tiên biên lai / tiền vào; fallback dùng parser chung)
-    let moneyAmount = extractMoneyFromBankNotification(repliedText);
-    if (moneyAmount == null || moneyAmount <= 0) {
-      moneyAmount = extractMoneyFromText(repliedText);
-    }
+    const moneyAmount = extractTransactionAmount(repliedText);
     
     // Xóa tin nhắn xử lý
     bot.deleteMessage(chatId, processingMsg.message_id);
@@ -355,7 +352,10 @@ const handlePicModeReply = async (bot, msg, replyNumber) => {
       const processingMsg = await bot.sendMessage(chatId, "⏳ 正在识别文字中的金额…");
       
       // Trích xuất số tiền từ text
-      moneyAmount = extractMoneyFromText(msg.reply_to_message.text);
+      const repliedText = msg.reply_to_message.text;
+      moneyAmount = isBankNotificationMessage(repliedText)
+        ? extractTransactionAmount(repliedText)
+        : extractMoneyFromText(repliedText);
       
       // Xóa tin nhắn xử lý
       bot.deleteMessage(chatId, processingMsg.message_id);

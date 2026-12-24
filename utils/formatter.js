@@ -436,20 +436,32 @@ const parseExtractedMoneyText = (content) => {
  * 1.000.000,2 = 1,000,000.2 (European decimal)
  * 1,000,000.3 = 1,000,000.3 (US decimal)
  */
+const UNIT_VALUES = { k: 1e3, w: 1e4, 万: 1e4, m: 1e6, y: 1e8, 亿: 1e8, 个亿: 1e8 };
+// 1.5m, 26.5k, 1,5m: dấu trước 1-2 chữ số (hoặc dấu chấm) rồi tới đơn vị là thập phân. 1,500k vẫn là nghìn.
+const DECIMAL_UNIT_REGEX = /(?<![\d.,])(\d*)(?:\.(\d+)|,(\d{1,2}))(个亿|亿|y|万|w|m|k)/g;
+
 const parseSpecialNumber = (input) => {
   if (!input) return NaN;
   
   let str = input.toString().trim().toLowerCase();
+  
+  // Cộng riêng số thập phân kèm đơn vị trước, vì normalizeNumberFormat sẽ xóa dấu của "1.5m" thành "15m"
+  let result = 0;
+  str = str.replace(DECIMAL_UNIT_REGEX, (match, whole, dotPart, commaPart, unit) => {
+    const value = parseFloat(`${whole || 0}.${dotPart || commaPart}`) * UNIT_VALUES[unit];
+    result += Number(value.toFixed(6));
+    return '';
+  });
+  if (result && !/\d/.test(str)) return result;
   
   // Xử lý định dạng số với dấu phân cách phức tạp
   str = normalizeNumberFormat(str);
   
   // Nếu là số bình thường, return luôn
   if (/^-?\d+(\.\d+)?$/.test(str)) {
-    return parseFloat(str);
+    return result + parseFloat(str);
   }
   
-  let result = 0;
   let processed = str;
   
   // Xử lý 个亿 với logic đặc biệt (3个亿4 = 3,400,000,000)

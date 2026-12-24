@@ -363,6 +363,7 @@ const handleHelpCommand = async (bot, chatId) => {
 /d2 off - 关闭出款汇率费率显示
 /biusdt [金额] - 每笔出款费用 USDT (例: /biusdt 2；/biusdt -100... 2；/biusdt off)
 /bivnd [金额] - 每笔出款费用 VND，按 /d2 出款汇率折算 (例: /bivnd 50000；需先 /d2)
+/loi [USDT价格] - 计算本账期利润，从最近一次上课开始 (例: /loi 26500；群内所有人可见，私聊用 /loi -100... 26500)
 或者 价格 费率/汇率
 或者 出款 费率/汇率 (例: 出款 3/14800 或 出款 3)
 设置费率 [数值] - 设置费率 (例: 设置费率2)
@@ -512,6 +513,7 @@ const handleHelp2Command = async (bot, chatId) => {
 - \`/d2 off\`: tắt hiển thị phí/tỷ giá xuất
 - \`/biusdt <USDT>\`: phí mỗi bút (tính cả lệnh + và lệnh -), ví dụ \`/biusdt 2\`; thêm ID nhóm để sửa nhóm khác; \`/biusdt off\` để tắt
 - \`/bivnd <VND>\`: phí mỗi bút (tính cả lệnh + và lệnh -) bằng VND, đổi sang USDT theo tỷ giá xuất \`/d2\`; \`/bivnd off\` để tắt
+- \`/loi <giá USDT>\`: tính lời từ lần 上课 gần nhất, ví dụ \`/loi 26500\`. Gõ trong nhóm thì cả nhóm đều thấy; xem riêng thì chat với bot: \`/loi <ID nhóm> 26500\`
 - \`上课\` / \`Start\` / \`开始新账单\`: reset phiên làm việc
 
 ━━━━━━━━━━━━━━━━━━

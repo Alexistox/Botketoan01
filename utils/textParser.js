@@ -225,7 +225,22 @@ const hasMoneyInText = (text) => {
   return extractMoneyFromText(text) !== null;
 };
 
+/** Cụm số dư kèm số tiền: "Số dư / 余额: 25.000.000 đ", "So du 50,000". */
+const BALANCE_PHRASE = /(?:số dư|so du|余额|balance)[^\d\n]{0,25}\d[\d.,]*\s*(?:vnd|vnđ|đ)?/gi;
+
+/**
+ * Số tiền giao dịch trong thông báo ngân hàng. Bỏ cụm số dư trước để không bao giờ lấy nhầm số dư.
+ * @param {string} text
+ * @returns {Number|null}
+ */
+const extractTransactionAmount = (text) => {
+  if (!text || typeof text !== 'string') return null;
+  const body = text.replace(BALANCE_PHRASE, '');
+  return extractMoneyFromBankNotification(body) || extractMoneyFromText(body);
+};
+
 module.exports = {
+  extractTransactionAmount,
   extractMoneyFromText,
   extractMoneyFromBankNotification,
   hasMoneyInText
