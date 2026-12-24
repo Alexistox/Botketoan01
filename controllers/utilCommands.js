@@ -364,6 +364,7 @@ const handleHelpCommand = async (bot, chatId) => {
 /biusdt [金额] - 每笔出款费用 USDT (例: /biusdt 2；/biusdt -100... 2；/biusdt off)
 /bivnd [金额] - 每笔出款费用 VND，按 /d2 出款汇率折算 (例: /bivnd 50000；需先 /d2)
 /loi [USDT价格] - 计算本账期利润，从最近一次上课开始 (例: /loi 26500；群内所有人可见，私聊用 /loi -100... 26500)
+/auto - 根据“Tiền về”机器人的通知自动记账 (例: /auto in on；/auto out on；/auto test on 测试消息也入账；/auto off；私聊用 /auto -100... in on)
 或者 价格 费率/汇率
 或者 出款 费率/汇率 (例: 出款 3/14800 或 出款 3)
 设置费率 [数值] - 设置费率 (例: 设置费率2)
@@ -514,6 +515,7 @@ const handleHelp2Command = async (bot, chatId) => {
 - \`/biusdt <USDT>\`: phí mỗi bút (tính cả lệnh + và lệnh -), ví dụ \`/biusdt 2\`; thêm ID nhóm để sửa nhóm khác; \`/biusdt off\` để tắt
 - \`/bivnd <VND>\`: phí mỗi bút (tính cả lệnh + và lệnh -) bằng VND, đổi sang USDT theo tỷ giá xuất \`/d2\`; \`/bivnd off\` để tắt
 - \`/loi <giá USDT>\`: tính lời từ lần 上课 gần nhất, ví dụ \`/loi 26500\`. Gõ trong nhóm thì cả nhóm đều thấy; xem riêng thì chat với bot: \`/loi <ID nhóm> 26500\`
+- \`/auto in on\` / \`/auto out on\`: tự ghi tiền vào / tiền ra từ tin của bot Tiền về; \`/auto test on\`: tin thử cũng vào sổ; \`/auto off\` để tắt hết, \`/auto\` để xem; thêm ID để chỉnh nhóm khác, kể cả từ chat riêng: \`/auto <ID nhóm> in on\`
 - \`上课\` / \`Start\` / \`开始新账单\`: reset phiên làm việc
 
 ━━━━━━━━━━━━━━━━━━
@@ -536,7 +538,7 @@ const handleHelp2Command = async (bot, chatId) => {
 *6) QR / ảnh / OCR*
 - \`/qr on\` | \`/qr off\`: bật/tắt QR mode
 - \`/c\`: trích xuất thông tin ngân hàng từ ảnh
-- \`/pic on\` | \`/pic off\`: reply \`1\`/\`2\`/\`3\` hoặc \`1*12\`/\`3*x/y\` (phí % theo giao dịch)
+- \`/pic on\` | \`/pic off\` (thêm ID để chỉnh nhóm khác: \`/pic <ID nhóm> on\`; tự bật khi bật \`/auto in\` hoặc \`/auto out\`): reply \`1\`/\`2\`/\`3\` hoặc \`1*12\`/\`3*x/y\` (phí % theo giao dịch)
 
 ━━━━━━━━━━━━━━━━━━
 *7) 地址 USDT*
@@ -673,44 +675,57 @@ const handleFormatCommand = async (bot, msg) => {
   }
 };
 
+const PIC_USAGE = '语法无效。使用: /pic on 或 /pic off\n指定群组: /pic <群组ID> on|off';
+
+/** Tên nhóm để người gõ lệnh từ xa biết mình đang chỉnh nhóm nào. */
+const getGroupTitle = async (bot, group) => {
+  if (group.title) return group.title;
+  const chat = await bot.getChat(group.chatId).catch(() => null);
+  return (chat && chat.title) || '';
+};
+
+/** Bật/tắt chế độ trích xuất ảnh của một nhóm. */
+const setPicMode = async (chatId, enabled) => {
+  const key = `PIC_MODE_${chatId}`;
+  await Config.findOneAndUpdate({ key }, { $set: { value: String(enabled) } }, { upsert: true, new: true });
+};
+
 /**
- * Xử lý lệnh /pic on/off - bật/tắt chế độ trích xuất ảnh
+ * Xử lý lệnh /pic [ID nhóm] on|off. Có ID thì gõ được từ chat riêng hoặc nhóm khác, theo quyền ở nhóm đích.
+ * Không có ID thì nơi gọi đã kiểm tra quyền.
  */
 const handlePicCommand = async (bot, msg) => {
+  const replyChatId = String(msg.chat.id);
   try {
-    const chatId = msg.chat.id;
-    const messageText = msg.text.trim();
-    
-    // Lấy tham số (on hoặc off)
-    const param = messageText.substring(4).trim().toLowerCase();
-    
-    if (param !== 'on' && param !== 'off') {
-      bot.sendMessage(chatId, "语法无效。使用: /pic on 或 /pic off");
+    const args = msg.text.trim().toLowerCase().split(/\s+/).slice(1);
+    let chatId = replyChatId;
+    let title = '';
+    if (/^-?\d+$/.test(args[0] || '')) {
+      chatId = normalizeReportChatIdArg(args.shift());
+      if (!(await isUserOperator(msg.from.id, chatId))) {
+        await bot.sendMessage(replyChatId, '⛔ 只有目标群组的操作员或管理员可以使用该命令。');
+        return;
+      }
+      const group = await Group.findOne({ chatId });
+      if (!group) {
+        await bot.sendMessage(replyChatId, '该群组没有数据，请检查群组 ID。');
+        return;
+      }
+      title = `群组: ${await getGroupTitle(bot, group)} (${chatId})\n`;
+    }
+    if (args.length !== 1 || !['on', 'off'].includes(args[0])) {
+      await bot.sendMessage(replyChatId, PIC_USAGE);
       return;
     }
-    
-    // Lưu trạng thái vào Config
-    const configKey = `PIC_MODE_${chatId}`;
-    
-    if (param === 'on') {
-      await Config.findOneAndUpdate(
-        { key: configKey },
-        { key: configKey, value: 'true' },
-        { upsert: true, new: true }
-      );
-      bot.sendMessage(chatId, "✅ 已开启图片识别模式\n\n📋 使用方法：\n• 回复 \"1\" → 自动执行 + 命令\n• 回复 \"2\" → 自动执行 % 命令\n• 回复 \"3\" → 自动执行 - 命令\n\n💡 回复包含金额的图片或图片标题");
-    } else {
-      await Config.findOneAndUpdate(
-        { key: configKey },
-        { key: configKey, value: 'false' },
-        { upsert: true, new: true }
-      );
-      bot.sendMessage(chatId, "❌ 已关闭图片识别模式");
-    }
-    
+
+    const enabled = args[0] === 'on';
+    await setPicMode(chatId, enabled);
+    await bot.sendMessage(replyChatId, title + (enabled
+      ? "✅ 已开启图片识别模式\n\n📋 使用方法：\n• 回复 \"1\" → 自动执行 + 命令\n• 回复 \"2\" → 自动执行 % 命令\n• 回复 \"3\" → 自动执行 - 命令\n\n💡 回复包含金额的图片或图片标题"
+      : "❌ 已关闭图片识别模式"));
   } catch (error) {
     console.error('Error in handlePicCommand:', error);
-    bot.sendMessage(msg.chat.id, "处理图片模式命令时出错。请稍后再试。");
+    await bot.sendMessage(replyChatId, "处理图片模式命令时出错。请稍后再试。");
   }
 };
 
@@ -739,5 +754,7 @@ module.exports = {
   handleStartCommand,
   handleFormatCommand,
   handlePicCommand,
-  isPicModeEnabled
+  isPicModeEnabled,
+  setPicMode,
+  getGroupTitle
 }; 

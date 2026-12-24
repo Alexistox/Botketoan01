@@ -16,48 +16,12 @@ const handleQrToggleCommand = async (bot, msg) => {
     const param = messageText.substring(4).trim().toLowerCase();
     
     if (param === 'on') {
-      // Lưu vào in-memory storage
-      qrModeStorage.set(chatId, true);
-      
-      // Cố gắng lưu vào database (không bắt lỗi)
-      try {
-        const Config = require('../models/Config');
-        let qrConfig = await Config.findOne({ key: `QR_MODE_${chatId}` });
-        if (!qrConfig) {
-          qrConfig = new Config({
-            key: `QR_MODE_${chatId}`,
-            value: 'true'
-          });
-        } else {
-          qrConfig.value = 'true';
-        }
-        await qrConfig.save();
-      } catch (dbError) {
-        console.log('Database save failed, using in-memory storage only');
-      }
+      await setQrMode(chatId, true);
       
       bot.sendMessage(chatId, "✅ QR模式已开启！现在可以发送银行信息来生成QR码。\n\n格式：\n账号\n持卡人姓名\n银行名称\n金额\n备注（可选）");
       
     } else if (param === 'off') {
-      // Lưu vào in-memory storage
-      qrModeStorage.set(chatId, false);
-      
-      // Cố gắng lưu vào database (không bắt lỗi)
-      try {
-        const Config = require('../models/Config');
-        let qrConfig = await Config.findOne({ key: `QR_MODE_${chatId}` });
-        if (!qrConfig) {
-          qrConfig = new Config({
-            key: `QR_MODE_${chatId}`,
-            value: 'false'
-          });
-        } else {
-          qrConfig.value = 'false';
-        }
-        await qrConfig.save();
-      } catch (dbError) {
-        console.log('Database save failed, using in-memory storage only');
-      }
+      await setQrMode(chatId, false);
       
       bot.sendMessage(chatId, "❌ QR模式已关闭");
       
@@ -71,8 +35,18 @@ const handleQrToggleCommand = async (bot, msg) => {
   }
 };
 
-// In-memory storage for QR mode (temporary solution)
+// Bản nhớ đệm để khỏi đọc DB mỗi tin; MongoDB mới là nơi lưu thật
 const qrModeStorage = new Map();
+
+/** Nhóm vừa đổi ID: đọc lại từ MongoDB ở lần sau. */
+const forgetQrMode = (chatId) => qrModeStorage.delete(Number(chatId));
+
+/** Lưu vào MongoDB trước. Lưu lỗi thì ném ra để không báo thành công rồi mất khi khởi động lại. */
+const setQrMode = async (chatId, enabled) => {
+  const Config = require('../models/Config');
+  await Config.findOneAndUpdate({ key: `QR_MODE_${chatId}` }, { $set: { value: String(enabled) } }, { upsert: true, new: true });
+  qrModeStorage.set(chatId, enabled);
+};
 
 /**
  * Kiểm tra xem QR mode có được bật không
@@ -368,6 +342,7 @@ const handleQrMessage = async (bot, msg) => {
 };
 
 module.exports = {
+  forgetQrMode,
   handleQrToggleCommand,
   isQrModeEnabled,
   handleQrMessage,

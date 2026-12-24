@@ -20,6 +20,7 @@ const Config = require('../models/Config');
 const MessageLog = require('../models/MessageLog');
 const {
   deleteRegisteredEphemeralErrors,
+  sendAndRegisterEphemeralError,
   notifyNoOperator
 } = require('../utils/ephemeralBotMessages');
 
@@ -64,6 +65,14 @@ const {
   isProfitCommand,
   handleProfitCommand
 } = require('./profitCommands');
+
+const {
+  isOtherBotMessage,
+  handleBotNotice,
+  isAlreadyAutoBooked,
+  isAutoCommand,
+  handleAutoCommand
+} = require('./autoLedger');
 
 const {
   handleMessageLogsCommand
@@ -180,6 +189,12 @@ const handleMessage = async (bot, msg, cache) => {
     
     // Log tin nhắn vào console để debug
     console.log('Received message:', JSON.stringify(msg, null, 2));
+
+    // Tin của bot khác không bao giờ được chạy như lệnh, chỉ dùng để tự ghi sổ
+    if (isOtherBotMessage(msg)) {
+      await handleBotNotice(bot, msg);
+      return;
+    }
     
     // Lấy thông tin cơ bản từ tin nhắn
     const chatId = msg.chat.id;
@@ -265,6 +280,17 @@ const handleMessage = async (bot, msg, cache) => {
       return;
     }
     
+    // Reply 1 / 3 vào tin đã tự ghi sổ: không ghi thêm lần nữa
+    if (
+      msg.reply_to_message &&
+      ['1', '3'].includes(require('../utils/formatter').parsePicReplyAction(msg.text).digit) &&
+      (await isAlreadyAutoBooked(msg)) &&
+      (await isUserOperator(userId, chatId))
+    ) {
+      await sendAndRegisterEphemeralError(bot, chatId, '该笔已自动入账。如需重新记账，请先 /skip 该笔。', { userId });
+      return;
+    }
+
     // Xử lý khi người dùng reply "1" vào tin nhắn thông báo ngân hàng
     if (msg.reply_to_message && msg.reply_to_message.text && msg.text && msg.text === '1') {
       // Kiểm tra quyền Operator
@@ -781,6 +807,11 @@ const handleMessage = async (bot, msg, cache) => {
         return;
       }
 
+      if (isAutoCommand(messageText)) {
+        await handleAutoCommand(bot, msg);
+        return;
+      }
+
       if (messageText.startsWith('/d2 ')) {
         // Kiểm tra quyền Operator
         if (await isUserOperator(userId, chatId)) {
@@ -943,8 +974,8 @@ const handleMessage = async (bot, msg, cache) => {
       }
       
       if (messageText.startsWith('/pic ')) {
-        // Kiểm tra quyền Operator
-        if (await isUserOperator(userId, chatId)) {
+        // Có ID nhóm thì handlePicCommand tự kiểm tra quyền ở nhóm đích
+        if (/^\/pic\s+-?\d+(\s|$)/.test(messageText) || await isUserOperator(userId, chatId)) {
           await handlePicCommand(bot, msg);
         } else {
           await notifyNoOperator(bot, chatId, userId);

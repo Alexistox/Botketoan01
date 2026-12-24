@@ -14,7 +14,9 @@ const { handleInlineButtonCallback } = require('./controllers/userCommands');
 const { handleInlineLedgerQuery } = require('./controllers/inlineLedgerLookup');
 const { handleMyChatMember, noteGroupMigration } = require('./controllers/adminJoinPrompt');
 const { connectDB } = require('./config/db');
+const { handleGroupMigration, waitForGroupMigration } = require('./services/groupMigration');
 const { startServerFeeWatcher } = require('./services/serverFeeWatcher');
+const { startAutoNoticeServer } = require('./services/autoNoticeServer');
 const { startBroadcastScheduleWatcher } = require('./services/broadcastScheduleWatcher');
 
 // Khởi tạo cache
@@ -35,8 +37,12 @@ installBotMessageLogger(bot);
 
 // Xử lý tin nhắn (user + sticker + media…). Tin bot gửi được logger bọc _request.
 bot.on('message', async (msg) => {
-  if (noteGroupMigration(msg)) return;
   try {
+    if (noteGroupMigration(msg)) {
+      await handleGroupMigration(bot, msg);
+      return;
+    }
+    await waitForGroupMigration(msg.chat.id);
     await handleMessage(bot, msg, cache);
   } catch (error) {
     console.error('Error handling message:', error);
@@ -106,6 +112,8 @@ app.listen(PORT, () => {
 startServerFeeWatcher(bot);
 // Lịch gửi cố định (/cs) — persist Mongo, restart không mất
 startBroadcastScheduleWatcher(bot);
+// Nhận giao dịch thẳng từ bot "Tiền về" (/auto)
+startAutoNoticeServer(bot);
 
 // Xử lý lỗi không bắt được
 process.on('unhandledRejection', (error) => {
